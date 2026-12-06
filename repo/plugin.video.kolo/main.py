@@ -8585,7 +8585,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
                 fallback_index = next(
                     (
                         index for index, episode in enumerate(ordered_episodes)
-                        if str(get_content_id(episode) or "") == current_id
+                        if _episode_row_contains_content_id(episode, current_id)
                     ),
                     -1,
                 )
