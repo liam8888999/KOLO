@@ -60,7 +60,10 @@ import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
-from .playback_capabilities import kodi_original_http_validated_claims
+from .playback_capabilities import (
+    dolby_vision_source_info,
+    kodi_original_http_validated_claims,
+)
 
 
 # Read addon metadata and determine where Kodi should store persistent configuration.
@@ -2757,6 +2760,23 @@ class SiloClient:
         original_delivery["validated_claims"] = kodi_original_http_validated_claims(
             video, output_hdr_details, kodi_source_version
         )
+        # Narrow the Profile 8 base-layer claim to the exact compatibility ID
+        # proven by this source when the server supports the newer contract.
+        # Never advertise a generic list of IDs that this Kodi output has not
+        # established for the current source.
+        dv8_source_info = dolby_vision_source_info(kodi_source_version)
+        if (
+            "dv8_base_layer_compatibility_ids_v1" in supported_features
+            and "client_dv8_base_layer_fallback_v1" in original_delivery["validated_claims"]
+            and dv8_source_info
+            and dv8_source_info.get("base_layer_proven")
+            and dv8_source_info.get("base_layer_compatibility_id") in (1, 2, 4)
+        ):
+            original_delivery["dv8_base_layer_compatibility_ids"] = [
+                int(dv8_source_info["base_layer_compatibility_id"])
+            ]
+        else:
+            original_delivery.pop("dv8_base_layer_compatibility_ids", None)
         log(
             "Original playback capabilities: HEVC=%s HDR10/HLG=%s "
             "DV8 base-layer fallback=%s Kodi-managed dynamic range=%s"
@@ -2824,6 +2844,11 @@ class SiloClient:
             hls_delivery["supported_on_device"] = False
 
         client_features = ["playback_plan_v3", "seek_reanchor_v1"]
+        # Ask the server to distinguish an administrator stop from a session
+        # that expired while Kodi was still playing. A paused-timeout response
+        # is terminal; an ordinary 404 session expiry can be restarted safely.
+        if "paused_timeout_v1" in supported_features:
+            client_features.append("paused_timeout_v1")
         # These negotiated features are only enabled when the server promises
         # the matching realtime/control behaviour.
         if "plan_invalidated_v1" in supported_features:
