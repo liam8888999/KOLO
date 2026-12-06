@@ -2810,7 +2810,11 @@ class SiloClient:
         hls_delivery["audio_decode_codecs"] = ["aac"]
         hls_delivery["audio_passthrough_codecs"] = []
         hls_features = list(hls_delivery.get("features") or [])
-        for feature in ("hls_copy_mpegts_v1", "hls_variable_substitution_v1"):
+        for feature in (
+            "hls_copy_mpegts_v1",
+            "hls_variable_substitution_v1",
+            "hls_transport_marker_v1",
+        ):
             if feature in supported_features and feature not in hls_features:
                 hls_features.append(feature)
         hls_delivery["features"] = hls_features
@@ -3090,6 +3094,11 @@ class SiloClient:
             "metered": bool((info or {}).get("metered", False)),
             "client_capabilities": (info or {}).get("client_capabilities") or {},
             "client_playback_context": (info or {}).get("client_playback_context") or {},
+            "kodi_source_version": (
+                dict((info or {}).get("kodi_source_version"))
+                if isinstance((info or {}).get("kodi_source_version"), dict)
+                else None
+            ),
         }
 
     # Reopen the current transport with fresh authentication at the same
