@@ -272,22 +272,67 @@ def skin_episode_number_in_label():
     return detected
 
 
-def episode_display_label(title, episode_number):
-    """Return an episode label without duplicating a skin-provided number."""
+def episode_display_label(title, episode_number, episode_number_end=None,
+                          episode_labels=None, air_date=None):
+    """Return a server-aware episode label without duplicating skin numbering."""
     title = str(title or "Episode")
-
+    if str(episode_labels or "").strip().lower() == "air_date":
+        date_label = str(air_date or "").strip()
+        if date_label:
+            return "%s - %s" % (date_label, title)
     try:
         number = int(episode_number)
     except (TypeError, ValueError):
         return title
-
     if number <= 0:
         return title
-
+    try:
+        end_number = int(episode_number_end)
+    except (TypeError, ValueError):
+        end_number = number
+    end_number = max(number, end_number)
     if skin_episode_number_in_label():
         return title
+    number_label = "%d-%d" % (number, end_number) if end_number > number else str(number)
+    return "%s. %s" % (number_label, title)
 
-    return "%d. %s" % (number, title)
+
+def _episode_row_contains_number(episode, episode_number):
+    """Match an episode number against a normal or folded multi-episode row."""
+    if not isinstance(episode, dict):
+        return False
+    try:
+        number = int(episode_number)
+        start = int(episode.get("episode_number", episode.get("number")))
+        end = int(episode.get("episode_number_end", start))
+    except (TypeError, ValueError):
+        return False
+    return start <= number <= max(start, end)
+
+
+def _episode_row_contains_content_id(episode, content_id):
+    """Match a detail-page episode ID against a row that folds that episode."""
+    if not isinstance(episode, dict) or content_id in (None, ""):
+        return False
+    target = str(content_id)
+    if str(get_content_id(episode) or "") == target:
+        return True
+    for folded in episode.get("spanned_episodes") or []:
+        if isinstance(folded, dict) and str(folded.get("content_id") or "") == target:
+            return True
+    return False
+
+
+def _episode_air_date_label(episode, series_detail=None):
+    """Resolve the server's air-date label preference for an episode."""
+    if not isinstance(episode, dict):
+        return None
+    series_detail = series_detail if isinstance(series_detail, dict) else {}
+    preference = episode.get("episode_labels") or series_detail.get("episode_labels")
+    if str(preference or "").strip().lower() != "air_date":
+        return None
+    value = str(episode.get("air_date") or "").strip()
+    return value or None
 
 
 class _KoloPlaybackPlayer(xbmc.Player):
@@ -2938,14 +2983,22 @@ def display_title_for_catalog_item(catalog_item):
         )
         season_number = catalog_item.get("season_number")
         episode_number = catalog_item.get("episode_number")
+        episode_number_end = catalog_item.get("episode_number_end")
+        episode_labels = catalog_item.get("episode_labels")
+        air_date = catalog_item.get("air_date")
 
         episode_code = ""
-        if season_number is not None and episode_number is not None:
+        if str(episode_labels or "").strip().lower() == "air_date" and air_date:
+            episode_code = str(air_date)
+        elif season_number is not None and episode_number is not None:
             try:
-                episode_code = "S%02dE%02d" % (
-                    int(season_number),
-                    int(episode_number),
+                start_number = int(episode_number)
+                end_number = max(start_number, int(episode_number_end or start_number))
+                suffix = (
+                    "E%02d-E%02d" % (start_number, end_number)
+                    if end_number > start_number else "E%02d" % start_number
                 )
+                episode_code = "S%02d%s" % (int(season_number), suffix)
             except (TypeError, ValueError):
                 episode_code = ""
 
@@ -8235,6 +8288,9 @@ def list_episodes(client, series_id, season_number, library_id, page=None):
         display_title = episode_display_label(
             title,
             metadata_episode.get("episode_number"),
+            metadata_episode.get("episode_number_end"),
+            metadata_episode.get("episode_labels") or series_detail.get("episode_labels"),
+            metadata_episode.get("air_date"),
         )
         item = xbmcgui.ListItem(label=display_title)
         item.setProperty("Kolo.AccessedFromParent", "true")
@@ -8248,6 +8304,17 @@ def list_episodes(client, series_id, season_number, library_id, page=None):
                 tag.setEpisode(int(metadata_episode["episode_number"]))
             except (TypeError, ValueError):
                 pass
+        if metadata_episode.get("episode_number_end") is not None:
+            item.setProperty("Kolo.EpisodeNumberEnd", str(metadata_episode.get("episode_number_end")))
+        if metadata_episode.get("spanned_episodes"):
+            item.setProperty(
+                "Kolo.SpannedEpisodes",
+                json.dumps(metadata_episode.get("spanned_episodes"), separators=(",", ":"), ensure_ascii=False),
+            )
+        air_date_label = _episode_air_date_label(metadata_episode, series_detail)
+        if air_date_label:
+            item.setProperty("Kolo.EpisodeAirDate", air_date_label)
+            item.setProperty("Kolo.EpisodeLabels", "air_date")
 
         if metadata_episode.get("season_number") is not None:
             try:
@@ -8466,7 +8533,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
             match_index = next(
                 (
                     index for index, episode in enumerate(episodes)
-                    if str(get_content_id(episode) or "") == current_id
+                    if _episode_row_contains_content_id(episode, current_id)
                 ),
                 -1,
             )
@@ -8474,8 +8541,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
                 match_index = next(
                     (
                         index for index, episode in enumerate(episodes)
-                        if _episode_number(episode.get("episode_number", episode.get("number")))
-                        == current_number
+                        if _episode_row_contains_number(episode, current_number)
                     ),
                     -1,
                 )
@@ -8521,9 +8587,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
                         (
                             index for index, episode in enumerate(ordered_episodes)
                             if _episode_number(episode.get("season_number")) == current_season
-                            and _episode_number(
-                                episode.get("episode_number", episode.get("number"))
-                            ) == current_number
+                            and _episode_row_contains_number(episode, current_number)
                         ),
                         -1,
                     )
