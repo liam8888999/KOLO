@@ -9674,18 +9674,22 @@ def play(
         )
 
 def playback_session_was_terminated(exc):
-    """Return True only for Silo's exact progress-session-not-found response.
+    """Return True for an explicitly ended or paused-timeout playback session.
 
-    After an admin terminates playback, the progress endpoint returns this
-    response because the playback session is no longer active. The admin UI's
-    human-readable "Playback authority revoked" message is not sent to Kodi.
+    Silo uses 410 for an administrator stop and for the negotiated paused
+    timeout. These are terminal and must never be silently restarted.
     """
+    if getattr(exc, "status", None) == 410:
+        return True
     problem = getattr(exc, "problem", {}) or {}
+    detail = str(problem.get("detail") or "").lower()
+    code = str(problem.get("code") or problem.get("reason") or "").lower()
     return (
         getattr(exc, "status", None) == 404
-        and problem.get("type")
-        == "https://siloserver.org/docs/api/v2/problems/not_found"
-        and problem.get("detail") == "Playback session not found"
+        and (
+            detail in ("playback session terminated", "playback authority revoked")
+            or code in ("playback_session_ended", "playback_session_paused_timeout")
+        )
     )
 
 def progress_retry_delay(exc, default_delay=5.0):
@@ -10326,7 +10330,8 @@ def track_progress(
         request_started_at=None,
         attach_timeout=30.0,
     ):
-        """Adopt an Silo replan without visibly jumping back to zero."""
+        """Adopt an Silo plan without visibly jumping back to zero."""
+        nonlocal session_id
         new_url = new_info.get("url")
         if not new_url:
             return False
@@ -10443,6 +10448,7 @@ def track_progress(
 
         playback_info.clear()
         playback_info.update(new_info)
+        session_id = new_info.get("session_id") or session_id
         playback_info["session_id"] = session_id
         # Auto is an intent, not a fixed output rung. The server can correctly
         # answer an Auto request with a fixed rung when the source will not fit
@@ -11495,8 +11501,8 @@ def track_progress(
             except SiloError as exc:
                 if playback_session_was_terminated(exc):
                     log(
-                        "Silo playback session was terminated by the server; "
-                        "stopping Kodi playback.",
+                        "Silo playback session was explicitly ended or exceeded "
+                        "its paused timeout; stopping Kodi playback.",
                         xbmc.LOGWARNING,
                     )
                     try:
@@ -11508,6 +11514,52 @@ def track_progress(
                             xbmc.LOGWARNING,
                         )
                     break
+
+                if getattr(exc, "status", None) == 404 and player.isPlaying():
+                    # An idle-expired or otherwise missing session is recoverable
+                    # while the viewer is still watching. Start a new durable
+                    # attempt for the same file at the latest source position.
+                    old_url = playback_info.get("url")
+                    recovery_started_at = time.time()
+                    try:
+                        replacement = client.start_playback(
+                            playback_info.get("file_id"),
+                            start_position=max(0.0, float(last_position or 0.0)),
+                            quality_preference=playback_info.get("quality_preference") or "auto",
+                            direct_play_only=direct_play_only,
+                        )
+                        if switch_stream(
+                            replacement,
+                            last_position,
+                            "auto",
+                            expected_source_url=old_url,
+                            request_started_at=recovery_started_at,
+                            attach_timeout=10.0,
+                        ):
+                            sequence = 0
+                            last_position = max(0.0, float(last_position or 0.0))
+                            last_observed_position = None
+                            last_progress_position = None
+                            last_progress_change_at = time.time()
+                            next_progress_report_at = time.time()
+                            next_progress_retry_not_before = 0.0
+                            progress_confirmed = False
+                            healthy_since = 0.0
+                            caching_started_at = None
+                            close_stall(time.time())
+                            post_switch_grace_until = time.time() + 15.0
+                            log(
+                                "Recovered expired Silo playback session with a "
+                                "new attempt at %.3fs." % last_position,
+                                xbmc.LOGWARNING,
+                            )
+                            continue
+                    except Exception as recovery_exc:
+                        log(
+                            "Unable to recover missing Silo playback session: %s"
+                            % recovery_exc,
+                            xbmc.LOGWARNING,
+                        )
 
                 log(
                     "Unable to report playback progress: %s" % exc,
