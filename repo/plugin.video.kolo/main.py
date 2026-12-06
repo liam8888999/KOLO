@@ -3139,6 +3139,10 @@ def _set_marker_preview_properties(list_item, marker_segments):
         list_item.setProperty(prefix + "Start", str(marker.get("start_seconds", marker.get("start", ""))))
         list_item.setProperty(prefix + "End", str(marker.get("end_seconds", marker.get("end", ""))))
         list_item.setProperty(prefix + "Thumbnail", str(marker.get("thumbnail_url") or ""))
+        list_item.setProperty(prefix + "ThumbnailThumbhash", str(marker.get("thumbnail_thumbhash") or ""))
+        capture_seconds = marker.get("thumbnail_capture_seconds")
+        if capture_seconds is not None:
+            list_item.setProperty(prefix + "ThumbnailCaptureSeconds", str(capture_seconds))
 
 
 def _set_trickplay_preview_properties(list_item, manifest):
@@ -10632,14 +10636,16 @@ def track_progress(
                             if same_id or key == marker_key:
                                 if thumbnail_url:
                                     marker["thumbnail_url"] = client.abs_url(thumbnail_url)
-                                marker["thumbnail_thumbhash"] = (
-                                    payload.get("thumbnail_thumbhash")
-                                    or occurrence.get("thumbnail_thumbhash")
-                                )
-                                marker["thumbnail_capture_seconds"] = (
-                                    payload.get("thumbnail_capture_seconds")
-                                    or occurrence.get("thumbnail_capture_seconds")
-                                )
+                                thumbhash = payload.get("thumbnail_thumbhash")
+                                if thumbhash is None:
+                                    thumbhash = occurrence.get("thumbnail_thumbhash")
+                                if thumbhash is not None:
+                                    marker["thumbnail_thumbhash"] = thumbhash
+                                capture_seconds = payload.get("thumbnail_capture_seconds")
+                                if capture_seconds is None:
+                                    capture_seconds = occurrence.get("thumbnail_capture_seconds")
+                                if capture_seconds is not None:
+                                    marker["thumbnail_capture_seconds"] = capture_seconds
                                 break
                         resolved_item.setProperty(
                             "Kolo.MarkerSegments",
