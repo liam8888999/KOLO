@@ -272,22 +272,70 @@ def skin_episode_number_in_label():
     return detected
 
 
-def episode_display_label(title, episode_number):
-    """Return an episode label without duplicating a skin-provided number."""
+def episode_display_label(title, episode_number, episode_number_end=None,
+                          episode_labels=None, air_date=None):
+    """Return a server-aware episode label without duplicating skin numbering."""
     title = str(title or "Episode")
-
+    if str(episode_labels or "").strip().lower() == "air_date":
+        date_label = str(air_date or "").strip()
+        if date_label:
+            return "%s - %s" % (date_label, title)
     try:
         number = int(episode_number)
     except (TypeError, ValueError):
         return title
-
     if number <= 0:
         return title
-
+    try:
+        end_number = int(episode_number_end)
+    except (TypeError, ValueError):
+        end_number = number
+    end_number = max(number, end_number)
     if skin_episode_number_in_label():
-        return title
+        return (
+            "%s (through E%02d)" % (title, end_number)
+            if end_number > number else title
+        )
+    number_label = "%d-%d" % (number, end_number) if end_number > number else str(number)
+    return "%s. %s" % (number_label, title)
 
-    return "%d. %s" % (number, title)
+
+def _episode_row_contains_number(episode, episode_number):
+    """Match an episode number against a normal or folded multi-episode row."""
+    if not isinstance(episode, dict):
+        return False
+    try:
+        number = int(episode_number)
+        start = int(episode.get("episode_number", episode.get("number")))
+        end = int(episode.get("episode_number_end", start))
+    except (TypeError, ValueError):
+        return False
+    return start <= number <= max(start, end)
+
+
+def _episode_row_contains_content_id(episode, content_id):
+    """Match a detail-page episode ID against a row that folds that episode."""
+    if not isinstance(episode, dict) or content_id in (None, ""):
+        return False
+    target = str(content_id)
+    if str(get_content_id(episode) or "") == target:
+        return True
+    for folded in episode.get("spanned_episodes") or []:
+        if isinstance(folded, dict) and str(folded.get("content_id") or "") == target:
+            return True
+    return False
+
+
+def _episode_air_date_label(episode, series_detail=None):
+    """Resolve the server's air-date label preference for an episode."""
+    if not isinstance(episode, dict):
+        return None
+    series_detail = series_detail if isinstance(series_detail, dict) else {}
+    preference = episode.get("episode_labels") or series_detail.get("episode_labels")
+    if str(preference or "").strip().lower() != "air_date":
+        return None
+    value = str(episode.get("air_date") or "").strip()
+    return value or None
 
 
 class _KoloPlaybackPlayer(xbmc.Player):
@@ -2938,14 +2986,22 @@ def display_title_for_catalog_item(catalog_item):
         )
         season_number = catalog_item.get("season_number")
         episode_number = catalog_item.get("episode_number")
+        episode_number_end = catalog_item.get("episode_number_end")
+        episode_labels = catalog_item.get("episode_labels")
+        air_date = catalog_item.get("air_date")
 
         episode_code = ""
-        if season_number is not None and episode_number is not None:
+        if str(episode_labels or "").strip().lower() == "air_date" and air_date:
+            episode_code = str(air_date)
+        elif season_number is not None and episode_number is not None:
             try:
-                episode_code = "S%02dE%02d" % (
-                    int(season_number),
-                    int(episode_number),
+                start_number = int(episode_number)
+                end_number = max(start_number, int(episode_number_end or start_number))
+                suffix = (
+                    "E%02d-E%02d" % (start_number, end_number)
+                    if end_number > start_number else "E%02d" % start_number
                 )
+                episode_code = "S%02d%s" % (int(season_number), suffix)
             except (TypeError, ValueError):
                 episode_code = ""
 
@@ -3086,6 +3142,10 @@ def _set_marker_preview_properties(list_item, marker_segments):
         list_item.setProperty(prefix + "Start", str(marker.get("start_seconds", marker.get("start", ""))))
         list_item.setProperty(prefix + "End", str(marker.get("end_seconds", marker.get("end", ""))))
         list_item.setProperty(prefix + "Thumbnail", str(marker.get("thumbnail_url") or ""))
+        list_item.setProperty(prefix + "ThumbnailThumbhash", str(marker.get("thumbnail_thumbhash") or ""))
+        capture_seconds = marker.get("thumbnail_capture_seconds")
+        if capture_seconds is not None:
+            list_item.setProperty(prefix + "ThumbnailCaptureSeconds", str(capture_seconds))
 
 
 def _set_trickplay_preview_properties(list_item, manifest):
@@ -8235,6 +8295,9 @@ def list_episodes(client, series_id, season_number, library_id, page=None):
         display_title = episode_display_label(
             title,
             metadata_episode.get("episode_number"),
+            metadata_episode.get("episode_number_end"),
+            metadata_episode.get("episode_labels") or series_detail.get("episode_labels"),
+            metadata_episode.get("air_date"),
         )
         item = xbmcgui.ListItem(label=display_title)
         item.setProperty("Kolo.AccessedFromParent", "true")
@@ -8248,6 +8311,17 @@ def list_episodes(client, series_id, season_number, library_id, page=None):
                 tag.setEpisode(int(metadata_episode["episode_number"]))
             except (TypeError, ValueError):
                 pass
+        if metadata_episode.get("episode_number_end") is not None:
+            item.setProperty("Kolo.EpisodeNumberEnd", str(metadata_episode.get("episode_number_end")))
+        if metadata_episode.get("spanned_episodes"):
+            item.setProperty(
+                "Kolo.SpannedEpisodes",
+                json.dumps(metadata_episode.get("spanned_episodes"), separators=(",", ":"), ensure_ascii=False),
+            )
+        air_date_label = _episode_air_date_label(metadata_episode, series_detail)
+        if air_date_label:
+            item.setProperty("Kolo.EpisodeAirDate", air_date_label)
+            item.setProperty("Kolo.EpisodeLabels", "air_date")
 
         if metadata_episode.get("season_number") is not None:
             try:
@@ -8466,7 +8540,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
             match_index = next(
                 (
                     index for index, episode in enumerate(episodes)
-                    if str(get_content_id(episode) or "") == current_id
+                    if _episode_row_contains_content_id(episode, current_id)
                 ),
                 -1,
             )
@@ -8474,8 +8548,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
                 match_index = next(
                     (
                         index for index, episode in enumerate(episodes)
-                        if _episode_number(episode.get("episode_number", episode.get("number")))
-                        == current_number
+                        if _episode_row_contains_number(episode, current_number)
                     ),
                     -1,
                 )
@@ -8512,7 +8585,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
                 fallback_index = next(
                     (
                         index for index, episode in enumerate(ordered_episodes)
-                        if str(get_content_id(episode) or "") == current_id
+                        if _episode_row_contains_content_id(episode, current_id)
                     ),
                     -1,
                 )
@@ -8521,9 +8594,7 @@ def find_next_episode(client, current_episode, current_content_id, library_id):
                         (
                             index for index, episode in enumerate(ordered_episodes)
                             if _episode_number(episode.get("season_number")) == current_season
-                            and _episode_number(
-                                episode.get("episode_number", episode.get("number"))
-                            ) == current_number
+                            and _episode_row_contains_number(episode, current_number)
                         ),
                         -1,
                     )
@@ -9606,18 +9677,22 @@ def play(
         )
 
 def playback_session_was_terminated(exc):
-    """Return True only for Silo's exact progress-session-not-found response.
+    """Return True for an explicitly ended or paused-timeout playback session.
 
-    After an admin terminates playback, the progress endpoint returns this
-    response because the playback session is no longer active. The admin UI's
-    human-readable "Playback authority revoked" message is not sent to Kodi.
+    Silo uses 410 for an administrator stop and for the negotiated paused
+    timeout. These are terminal and must never be silently restarted.
     """
+    if getattr(exc, "status", None) == 410:
+        return True
     problem = getattr(exc, "problem", {}) or {}
+    detail = str(problem.get("detail") or "").lower()
+    code = str(problem.get("code") or problem.get("reason") or "").lower()
     return (
         getattr(exc, "status", None) == 404
-        and problem.get("type")
-        == "https://siloserver.org/docs/api/v2/problems/not_found"
-        and problem.get("detail") == "Playback session not found"
+        and (
+            detail in ("playback session terminated", "playback authority revoked")
+            or code in ("playback_session_ended", "playback_session_paused_timeout")
+        )
     )
 
 def progress_retry_delay(exc, default_delay=5.0):
@@ -10258,7 +10333,8 @@ def track_progress(
         request_started_at=None,
         attach_timeout=30.0,
     ):
-        """Adopt an Silo replan without visibly jumping back to zero."""
+        """Adopt an Silo plan without visibly jumping back to zero."""
+        nonlocal session_id, playback_control
         new_url = new_info.get("url")
         if not new_url:
             return False
@@ -10373,9 +10449,25 @@ def track_progress(
                     xbmc.LOGWARNING,
                 )
 
+        old_session_id = session_id
         playback_info.clear()
         playback_info.update(new_info)
+        session_id = new_info.get("session_id") or session_id
         playback_info["session_id"] = session_id
+        if str(session_id) != str(old_session_id):
+            # A replacement attempt has a new control-socket authority. Retire
+            # the previous socket and subscribe to events for the new session.
+            if playback_control:
+                playback_control["stop"].set()
+                try:
+                    old_socket = playback_control["state"].get("socket")
+                    if old_socket:
+                        old_socket.close()
+                except Exception:
+                    pass
+            playback_control = _start_playback_control_socket(
+                client, playback_info, pending_control_events
+            )
         # Auto is an intent, not a fixed output rung. The server can correctly
         # answer an Auto request with a fixed rung when the source will not fit
         # the measured bandwidth or the device's capabilities.
@@ -10568,14 +10660,16 @@ def track_progress(
                             if same_id or key == marker_key:
                                 if thumbnail_url:
                                     marker["thumbnail_url"] = client.abs_url(thumbnail_url)
-                                marker["thumbnail_thumbhash"] = (
-                                    payload.get("thumbnail_thumbhash")
-                                    or occurrence.get("thumbnail_thumbhash")
-                                )
-                                marker["thumbnail_capture_seconds"] = (
-                                    payload.get("thumbnail_capture_seconds")
-                                    or occurrence.get("thumbnail_capture_seconds")
-                                )
+                                thumbhash = payload.get("thumbnail_thumbhash")
+                                if thumbhash is None:
+                                    thumbhash = occurrence.get("thumbnail_thumbhash")
+                                if thumbhash is not None:
+                                    marker["thumbnail_thumbhash"] = thumbhash
+                                capture_seconds = payload.get("thumbnail_capture_seconds")
+                                if capture_seconds is None:
+                                    capture_seconds = occurrence.get("thumbnail_capture_seconds")
+                                if capture_seconds is not None:
+                                    marker["thumbnail_capture_seconds"] = capture_seconds
                                 break
                         resolved_item.setProperty(
                             "Kolo.MarkerSegments",
@@ -11425,8 +11519,8 @@ def track_progress(
             except SiloError as exc:
                 if playback_session_was_terminated(exc):
                     log(
-                        "Silo playback session was terminated by the server; "
-                        "stopping Kodi playback.",
+                        "Silo playback session was explicitly ended or exceeded "
+                        "its paused timeout; stopping Kodi playback.",
                         xbmc.LOGWARNING,
                     )
                     try:
@@ -11438,6 +11532,53 @@ def track_progress(
                             xbmc.LOGWARNING,
                         )
                     break
+
+                if getattr(exc, "status", None) == 404 and player.isPlaying():
+                    # An idle-expired or otherwise missing session is recoverable
+                    # while the viewer is still watching. Start a new durable
+                    # attempt for the same file at the latest source position.
+                    old_url = playback_info.get("url")
+                    recovery_started_at = time.time()
+                    try:
+                        replacement = client.start_playback(
+                            playback_info.get("file_id"),
+                            start_position=max(0.0, float(last_position or 0.0)),
+                            quality_preference=playback_info.get("quality_preference") or "auto",
+                            direct_play_only=direct_play_only,
+                            kodi_source_version=playback_info.get("kodi_source_version"),
+                        )
+                        if switch_stream(
+                            replacement,
+                            last_position,
+                            "auto",
+                            expected_source_url=old_url,
+                            request_started_at=recovery_started_at,
+                            attach_timeout=10.0,
+                        ):
+                            sequence = 0
+                            last_position = max(0.0, float(last_position or 0.0))
+                            last_observed_position = None
+                            last_progress_position = None
+                            last_progress_change_at = time.time()
+                            next_progress_report_at = time.time()
+                            next_progress_retry_not_before = 0.0
+                            progress_confirmed = False
+                            healthy_since = 0.0
+                            caching_started_at = None
+                            close_stall(time.time())
+                            post_switch_grace_until = time.time() + 15.0
+                            log(
+                                "Recovered expired Silo playback session with a "
+                                "new attempt at %.3fs." % last_position,
+                                xbmc.LOGWARNING,
+                            )
+                            continue
+                    except Exception as recovery_exc:
+                        log(
+                            "Unable to recover missing Silo playback session: %s"
+                            % recovery_exc,
+                            xbmc.LOGWARNING,
+                        )
 
                 log(
                     "Unable to report playback progress: %s" % exc,
