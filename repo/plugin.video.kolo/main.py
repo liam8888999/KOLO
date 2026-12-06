@@ -11527,6 +11527,7 @@ def track_progress(
                             start_position=max(0.0, float(last_position or 0.0)),
                             quality_preference=playback_info.get("quality_preference") or "auto",
                             direct_play_only=direct_play_only,
+                            kodi_source_version=playback_info.get("kodi_source_version"),
                         )
                         if switch_stream(
                             replacement,
