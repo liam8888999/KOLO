@@ -292,7 +292,10 @@ def episode_display_label(title, episode_number, episode_number_end=None,
         end_number = number
     end_number = max(number, end_number)
     if skin_episode_number_in_label():
-        return title
+        return (
+            "%s (through E%02d)" % (title, end_number)
+            if end_number > number else title
+        )
     number_label = "%d-%d" % (number, end_number) if end_number > number else str(number)
     return "%s. %s" % (number_label, title)
 
@@ -10331,7 +10334,7 @@ def track_progress(
         attach_timeout=30.0,
     ):
         """Adopt an Silo plan without visibly jumping back to zero."""
-        nonlocal session_id
+        nonlocal session_id, playback_control
         new_url = new_info.get("url")
         if not new_url:
             return False
@@ -10446,10 +10449,25 @@ def track_progress(
                     xbmc.LOGWARNING,
                 )
 
+        old_session_id = session_id
         playback_info.clear()
         playback_info.update(new_info)
         session_id = new_info.get("session_id") or session_id
         playback_info["session_id"] = session_id
+        if str(session_id) != str(old_session_id):
+            # A replacement attempt has a new control-socket authority. Retire
+            # the previous socket and subscribe to events for the new session.
+            if playback_control:
+                playback_control["stop"].set()
+                try:
+                    old_socket = playback_control["state"].get("socket")
+                    if old_socket:
+                        old_socket.close()
+                except Exception:
+                    pass
+            playback_control = _start_playback_control_socket(
+                client, playback_info, pending_control_events
+            )
         # Auto is an intent, not a fixed output rung. The server can correctly
         # answer an Auto request with a fixed rung when the source will not fit
         # the measured bandwidth or the device's capabilities.
