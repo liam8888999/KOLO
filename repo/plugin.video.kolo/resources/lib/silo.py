@@ -3331,6 +3331,7 @@ class SiloClient:
             "session_id": data.get("session_id") or plan.get("session_id"),
             "playback_plan": plan,
             "file_id": str(file_id),
+            "kodi_source_version": dict(kodi_source_version) if isinstance(kodi_source_version, dict) else None,
             "playback_attempt_id": body.get("playback_attempt_id"),
             "client_features": body.get("client_features") or [],
             # Preserve the requested quality so a seek_reanchor can reproduce
