@@ -9789,18 +9789,17 @@ def _start_playback_control_socket(client, playback_info, pending_events):
                     continue
                 if message.get("type") == "command" and message.get("name") == "display_message":
                     command_id = str(message.get("command_id") or "")
-                    command_session_id = str(message.get("session_id") or session_id)
+                    command_session_id = str(message.get("session_id") or "")
                     payload = message.get("payload") or {}
                     message_text = str(payload.get("message") or "").strip() if isinstance(payload, dict) else ""
                     if not command_id or command_session_id != session_id or not message_text:
-                        if command_id:
+                        if command_id and command_session_id == session_id:
                             try:
                                 ws.send({
                                     "type": "result",
                                     "command_id": command_id,
                                     "session_id": session_id,
                                     "status": "rejected",
-                                    "error": "Invalid display_message payload",
                                 })
                             except Exception:
                                 pass
