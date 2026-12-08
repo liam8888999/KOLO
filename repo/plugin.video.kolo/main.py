@@ -9764,7 +9764,9 @@ def _start_playback_control_socket(client, playback_info, pending_events):
             )
             ws.connect()
             state["socket"] = ws
-            commands = ["plan_invalidated"] if "plan_invalidated_v1" in features else []
+            commands = ["display_message"]
+            if "plan_invalidated_v1" in features:
+                commands.append("plan_invalidated")
             ws.send({
                 "type": "hello", "session_id": session_id,
                 "client": {"name": "KOLO", "version": str(ADDON.getAddonInfo("version"))},
@@ -9784,7 +9786,43 @@ def _start_playback_control_socket(client, playback_info, pending_events):
                     continue
                 if not isinstance(message, dict):
                     continue
-                if message.get("type") == "command" and message.get("name") == "plan_invalidated":
+                if message.get("type") == "command" and message.get("name") == "display_message":
+                    command_id = str(message.get("command_id") or "")
+                    command_session_id = str(message.get("session_id") or session_id)
+                    payload = message.get("payload") or {}
+                    message_text = str(payload.get("message") or "").strip() if isinstance(payload, dict) else ""
+                    if not command_id or command_session_id != session_id or not message_text:
+                        if command_id:
+                            try:
+                                ws.send({
+                                    "type": "result",
+                                    "command_id": command_id,
+                                    "session_id": session_id,
+                                    "status": "rejected",
+                                    "error": "Invalid display_message payload",
+                                })
+                            except Exception:
+                                pass
+                        continue
+                    # Acknowledge receipt immediately; the Kodi UI call itself is
+                    # performed by the playback-monitor thread, never this socket worker.
+                    ws.send({
+                        "type": "ack",
+                        "command_id": command_id,
+                        "session_id": session_id,
+                        "status": "accepted",
+                    })
+                    pending_events.put((
+                        "display_message",
+                        {
+                            "command_id": command_id,
+                            "session_id": command_session_id,
+                            "title": str(payload.get("title") or "").strip(),
+                            "message": message_text,
+                        },
+                        ws,
+                    ))
+                elif message.get("type") == "command" and message.get("name") == "plan_invalidated":
                     command_id = str(message.get("command_id") or "")
                     if command_id:
                         ws.send({"type": "ack", "command_id": command_id,
@@ -10629,7 +10667,38 @@ def track_progress(
             except queue.Empty:
                 break
 
-            if event_name == "marker_thumbnail_ready":
+            if event_name == "display_message":
+                command_id = str(payload.get("command_id") or "")
+                command_session_id = str(payload.get("session_id") or session_id)
+                result_status = "rejected"
+                try:
+                    title = str(payload.get("title") or "").strip() or "Silo"
+                    message_text = str(payload.get("message") or "").strip()
+                    if not message_text:
+                        raise ValueError("Silo administrator message was empty")
+                    xbmcgui.Dialog().notification(
+                        title,
+                        message_text,
+                        xbmcgui.NOTIFICATION_INFO,
+                        10000,
+                        False,
+                    )
+                    result_status = "completed"
+                    log("Displayed administrator playback message from Silo.", xbmc.LOGINFO)
+                except Exception as exc:
+                    log("Unable to display Silo administrator playback message: %s" % exc, xbmc.LOGWARNING)
+                if command_id:
+                    try:
+                        control_ws.send({
+                            "type": "result",
+                            "command_id": command_id,
+                            "session_id": command_session_id,
+                            "status": result_status,
+                        })
+                    except Exception as exc:
+                        log("Unable to return Silo administrator message result: %s" % exc, xbmc.LOGDEBUG)
+
+            elif event_name == "marker_thumbnail_ready":
                 try:
                     event_file_id = payload.get("file_id") or ""
                     if not event_file_id or str(event_file_id) == str(playback_info.get("file_id") or ""):
