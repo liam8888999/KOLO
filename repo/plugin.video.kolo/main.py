@@ -9745,8 +9745,9 @@ def _playback_control_socket_url(client, session_id):
 def _start_playback_control_socket(client, playback_info, pending_events):
     """Connect the negotiated native playback control channel, if available."""
     features = set((playback_info or {}).get("client_features") or [])
-    if not ({"plan_invalidated_v1", "marker_thumbnails_v1"} & features):
-        return None
+    # Administrator display_message commands are available to every live
+    # playback session; unlike optional preview/recovery events they do not
+    # have a negotiated feature flag.
     session_id = str((playback_info or {}).get("session_id") or "")
     if not session_id:
         return None
