@@ -360,7 +360,7 @@ class _KoloPlaybackPlayer(xbmc.Player):
         try:
             target = max(0.0, float(time_value))
             live = max(0.0, float(live_position()))
-        except (TypeError, ValueError, Exception):
+        except Exception:
             return
         if target > live + 0.75:
             self.tv_seek_guard_until = time.time() + 1.0
@@ -9374,7 +9374,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
 
         monitor = xbmc.Monitor()
         while not monitor.abortRequested():
-            current_tune = _tv_body(client.tv_tune(channel_id))
+            current_tune = silo_tv._body(client.tv_tune(channel_id))
             if current_tune.get("status") == "on_air":
                 break
             if current_tune.get("status") != "unavailable":
