@@ -31,8 +31,9 @@ def list_live_tv(client, handle, base_url):
         xbmcplugin.endOfDirectory(handle, succeeded=False)
         return
 
-    if "live" not in (caps.get("supported_modes") or []):
-        xbmcgui.Dialog().notification("Kolo", "Live channels are not enabled on this Silo server.")
+    supported_modes = set(caps.get("supported_modes") or [])
+    if not supported_modes.intersection(("scheduled", "live")):
+        xbmcgui.Dialog().notification("Kolo", "No TV channel modes are enabled on this Silo server.")
         xbmcplugin.endOfDirectory(handle, succeeded=False)
         return
 
@@ -75,11 +76,8 @@ def _add_channel(handle, base_url, channel, favorites=False):
 
 
 def list_channels(client, handle, base_url, favorites=False, group=None, cursor=None):
-    params = {"mode": "live", "favorites_only": favorites}
-    if group:
-        params["group"] = group
     data = _body(client.tv_channels(
-        cursor=cursor, mode="live", favorites_only=favorites, group=group
+        cursor=cursor, favorites_only=favorites, group=group
     ))
     items = data.get("items") or []
     for channel in items:
@@ -124,12 +122,12 @@ def list_on_now(client, handle, base_url):
     xbmcplugin.endOfDirectory(handle)
 
 
-def play_live_channel(client, handle, channel_id):
+def play_live_channel(client, handle, channel_id, tuned=None):
     channel_id = str(channel_id or "").strip()
     if not channel_id:
         raise SiloError("No TV channel was selected.")
 
-    tuned = _body(client.tv_tune(channel_id))
+    tuned = _body(tuned if tuned is not None else client.tv_tune(channel_id))
     if tuned.get("status") != "session_required":
         raise SiloError(
             "This channel is not currently available as a live stream."
