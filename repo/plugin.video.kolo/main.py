@@ -9269,20 +9269,50 @@ def _tv_timestamp(value):
         return None
 
 
+def _tv_capture_tune_clock(tuned):
+    """Anchor a tune response to this device's clock, like Silo's Apple client."""
+    result = dict(tuned) if isinstance(tuned, dict) else {}
+    result["_kolo_received_at"] = time.time()
+    return result
+
+
 def _tv_live_position(tuned):
     try:
         position = max(0.0, float(tuned.get("start_position_seconds") or 0.0))
     except (TypeError, ValueError):
         position = 0.0
-    server_epoch = _tv_timestamp(tuned.get("server_time"))
-    if server_epoch is not None:
-        position += max(0.0, time.time() - server_epoch)
-    return position
+
+    # Do not subtract the server's absolute timestamp from the device clock:
+    # NAS and Kodi clocks need not be synchronized. The first-party clients
+    # anchor server_time to the local response-received time and advance from
+    # that local monotonic interval.
+    received_at = tuned.get("_kolo_received_at")
+    try:
+        received_at = float(received_at)
+    except (TypeError, ValueError):
+        received_at = time.time()
+    return position + max(0.0, time.time() - received_at)
+
+
+def _tv_slot_end_device_epoch(tuned):
+    """Translate Silo's slot end to the device clock using the tune's offset."""
+    slot_end = _tv_timestamp(tuned.get("slot_end_at"))
+    server_time = _tv_timestamp(tuned.get("server_time"))
+    try:
+        received_at = float(tuned.get("_kolo_received_at"))
+    except (TypeError, ValueError):
+        received_at = None
+
+    if slot_end is None or server_time is None or received_at is None:
+        return slot_end
+
+    clock_offset = server_time - received_at
+    return slot_end - clock_offset
 
 
 def play_scheduled_tv_channel(client, tuned, channel_id):
     """Play scheduled slots as a continuous TV channel, not library titles."""
-    current_tune = tuned if isinstance(tuned, dict) else {}
+    current_tune = _tv_capture_tune_clock(tuned)
     channel_id = str(channel_id or "").strip()
     if not channel_id:
         raise SiloError("No TV channel was selected.")
@@ -9316,7 +9346,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         try:
             tag.setTitle(title)
             tag.setMediaType("video")
-            slot_end_epoch = _tv_timestamp(current_tune.get("slot_end_at"))
+            slot_end_epoch = _tv_slot_end_device_epoch(current_tune)
             if slot_end_epoch:
                 remaining = max(0.0, slot_end_epoch - time.time())
                 tag.setDuration(max(1, int(round(join_position + remaining))))
@@ -9335,7 +9365,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
 
         # Scheduled channels move on at slot_end_at. Stop the current file at
         # that boundary, then tune again so the next scheduled item is selected.
-        slot_end_epoch = _tv_timestamp(current_tune.get("slot_end_at"))
+        slot_end_epoch = _tv_slot_end_device_epoch(current_tune)
         slot_ended = threading.Event()
         slot_timer = None
         if slot_end_epoch:
@@ -9377,7 +9407,9 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
 
         monitor = xbmc.Monitor()
         while not monitor.abortRequested():
-            current_tune = silo_tv._body(client.tv_tune(channel_id))
+            current_tune = _tv_capture_tune_clock(
+                silo_tv._body(client.tv_tune(channel_id))
+            )
             if current_tune.get("status") == "on_air":
                 break
             if current_tune.get("status") != "unavailable":
