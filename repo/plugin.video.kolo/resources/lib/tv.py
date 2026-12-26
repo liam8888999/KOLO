@@ -24,6 +24,7 @@ def _url(base_url, **params):
 
 
 def list_live_tv(client, handle, base_url):
+    """Open Live TV directly as a flat channel list."""
     caps = _body(client.tv_capabilities())
     if caps.get("state") != "available" or not caps.get("allowed"):
         xbmcgui.Dialog().notification("Kolo", "Live TV is not available for this profile.")
@@ -35,18 +36,7 @@ def list_live_tv(client, handle, base_url):
         xbmcplugin.endOfDirectory(handle, succeeded=False)
         return
 
-    rows = [
-        ("All Channels", {"action": "tv_channels"}),
-        ("Favourites", {"action": "tv_channels", "favorites": "1"}),
-        ("Groups", {"action": "tv_groups"}),
-        ("On Now", {"action": "tv_on_now"}),
-    ]
-    for label, params in rows:
-        item = xbmcgui.ListItem(label=label)
-        item.setArt({"icon": "DefaultTVShows.png", "thumb": "DefaultTVShows.png"})
-        xbmcplugin.addDirectoryItem(handle, _url(base_url, **params), item, True)
-    xbmcplugin.setContent(handle, "files")
-    xbmcplugin.endOfDirectory(handle)
+    list_channels(client, handle, base_url)
 
 
 def _add_channel(handle, base_url, channel, favorites=False):
