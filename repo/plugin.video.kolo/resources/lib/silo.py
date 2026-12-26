@@ -2721,7 +2721,9 @@ class SiloClient:
     # Build a protocol-v3 playback/start request.
     def _start_body(
         self, file_id, start_position=0.0, quality_preference="auto",
-        direct_play_only=False, kodi_source_version=None
+        direct_play_only=False, kodi_source_version=None,
+        progress_persistence="server", allow_alternate_versions=True,
+        origin=None
     ):
         caps = self.playback_caps()
         supported_features = set(caps.get("features") or [])
@@ -2953,7 +2955,8 @@ class SiloClient:
             "quality_preference": quality_preference,
             "subtitle_fidelity_preference": "preserve",
             "metered": False,
-            "progress_persistence": "server",
+            "progress_persistence": str(progress_persistence or "server"),
+            "allow_alternate_versions": bool(allow_alternate_versions),
             "client_capabilities": {
                 "video_evidence": "declared",
                 "audio_evidence": "declared",
@@ -2983,6 +2986,9 @@ class SiloClient:
                 "deliveries": deliveries,
             },
         }
+
+        if origin:
+            body["origin"] = str(origin)
 
         # A measured probe is cached between playback starts. Never synthesize a
         # throughput estimate from the media recipe: Auto treats this field as a
@@ -3287,7 +3293,9 @@ class SiloClient:
     # Ask Silo for a playable stream URL using the supplied server-authoritative start position.
     def start_playback(
         self, file_id, start_position=0.0, quality_preference="auto",
-        direct_play_only=False, kodi_source_version=None
+        direct_play_only=False, kodi_source_version=None,
+        progress_persistence="server", allow_alternate_versions=True,
+        origin=None
     ):
         body = self._start_body(
             file_id,
@@ -3295,6 +3303,9 @@ class SiloClient:
             quality_preference=quality_preference,
             direct_play_only=direct_play_only,
             kodi_source_version=kodi_source_version,
+            progress_persistence=progress_persistence,
+            allow_alternate_versions=allow_alternate_versions,
+            origin=origin,
         )
 
         data = self._json(            "POST",
