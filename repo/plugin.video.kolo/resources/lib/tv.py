@@ -187,6 +187,7 @@ def play_live_channel(client, handle, channel_id):
         # Keep the plugin invocation alive for the duration of playback so the
         # session receives its required heartbeat and is explicitly released.
         started = False
+        startup_deadline = time.time() + 45
         next_heartbeat = 0.0
         heartbeat_interval = max(
             5, int(session.get("heartbeat_interval_seconds") or 15)
@@ -215,6 +216,8 @@ def play_live_channel(client, handle, channel_id):
                     next_heartbeat = now + heartbeat_interval
             elif started:
                 break
+            elif time.time() >= startup_deadline:
+                raise SiloError("Kodi did not start the live TV stream.")
             xbmc.sleep(500)
     finally:
         try:
