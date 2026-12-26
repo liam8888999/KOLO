@@ -9285,7 +9285,7 @@ def _tv_live_position(tuned):
     # Do not subtract the server's absolute timestamp from the device clock:
     # NAS and Kodi clocks need not be synchronized. The first-party clients
     # anchor server_time to the local response-received time and advance from
-    # that local monotonic interval.
+    # that local elapsed interval.
     received_at = tuned.get("_kolo_received_at")
     try:
         received_at = float(received_at)
@@ -10299,6 +10299,14 @@ def track_progress(
     # streams, so seek the running Kodi player and verify where it landed.
     tv_start_position = getattr(player, "tv_start_position", None)
     if tv_start_position is not None and not getattr(player, "tv_start_seek_done", False):
+        # Wait briefly for Kodi's AV-start callback. isPlaying() can become
+        # true before the demuxer/decoder is ready to accept a seek.
+        av_started_event = getattr(player, "av_started_event", None)
+        if av_started_event is not None:
+            for _ in range(30):
+                if av_started_event.is_set() or not player.isPlaying() or monitor.abortRequested():
+                    break
+                xbmc.sleep(100)
         try:
             tv_start_position = max(0.0, float(tv_start_position))
         except (TypeError, ValueError):
