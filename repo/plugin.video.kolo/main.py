@@ -9287,13 +9287,12 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         if not file_id:
             raise SiloError("Silo returned an on-air channel without a file.")
 
-        # Silo's normal Kodi playback path starts the transport at zero and
-        # lets Kodi apply StartOffset after the stream opens. The playback API
-        # position is not itself a seek instruction for Kodi's VideoPlayer.
+        # The tune position is sent to Silo for the TV playback session;
+        # Kodi must also apply StartOffset once the resolved stream is ready.
         join_position = _tv_live_position(current_tune)
         info = client.start_playback(
             file_id,
-            start_position=0.0,
+            start_position=join_position,
             direct_play_only=direct_play_only_enabled(),
             progress_persistence="client",
             allow_alternate_versions=False,
