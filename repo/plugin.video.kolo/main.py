@@ -9208,6 +9208,78 @@ def apply_fresh_resume_to_resolved_item(list_item, progress, fallback_duration=0
         tag.setResumePoint(0.0, 0.0)
 
 
+def play_scheduled_tv_channel(client, tuned):
+    """Play the current scheduled TV slot as ordinary file playback."""
+    tuned = tuned if isinstance(tuned, dict) else {}
+    file_id = tuned.get("file_id")
+    if not file_id or tuned.get("status") != "on_air":
+        raise SiloError("There is no scheduled programme available on this channel.")
+
+    try:
+        start_position = max(0.0, float(tuned.get("start_position_seconds") or 0.0))
+    except (TypeError, ValueError):
+        start_position = 0.0
+
+    # Tune positions are authoritative at server_time. Account for the time
+    # spent between the tune response and the playback start request.
+    server_time = tuned.get("server_time")
+    if server_time:
+        try:
+            parsed = datetime.datetime.fromisoformat(
+                str(server_time).replace("Z", "+00:00")
+            )
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+            start_position += max(0.0, time.time() - parsed.timestamp())
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+    info = client.start_playback(
+        file_id,
+        start_position=start_position,
+        direct_play_only=direct_play_only_enabled(),
+        progress_persistence="client",
+        allow_alternate_versions=False,
+        origin="tv",
+    )
+    if not info.get("url"):
+        raise SiloError("Silo did not provide a scheduled TV playback URL.")
+
+    program = tuned.get("program") or {}
+    title = str(program.get("title") or "Live TV")
+    resolved_item = xbmcgui.ListItem(path=info["url"])
+    resolved_item.setProperty("OverrideInfotag", "true")
+    resolved_item.setProperty("IsPlayable", "true")
+    tag = resolved_item.getVideoInfoTag()
+    try:
+        tag.setTitle(title)
+        tag.setMediaType("video")
+        if program.get("overview"):
+            tag.setPlot(str(program.get("overview")))
+        if program.get("year"):
+            tag.setYear(int(program.get("year")))
+    except Exception:
+        pass
+
+    playback_player = _KoloPlaybackPlayer()
+    xbmcplugin.setResolvedUrl(HANDLE, True, resolved_item)
+
+    session_id = info.get("session_id")
+    if session_id:
+        track_progress(
+            client,
+            session_id,
+            playback_info=info,
+            resolved_item=resolved_item,
+            force_start_zero=False,
+            playback_player=playback_player,
+        )
+    _wait_for_natural_playback_end(
+        playback_player,
+        startup_timeout=30.0 if not session_id else 0.0,
+    )
+
+
 def play(
     client,
     content_id,
@@ -11971,7 +12043,20 @@ def router(client):
         return
 
     if action == "tv_play":
-        silo_tv.play_live_channel(client, HANDLE, params.get("channel_id"))
+        channel_id = params.get("channel_id")
+        tuned = silo_tv._body(client.tv_tune(channel_id))
+        if tuned.get("status") == "on_air":
+            play_scheduled_tv_channel(client, tuned)
+        elif tuned.get("status") == "session_required":
+            silo_tv.play_live_channel(client, HANDLE, channel_id, tuned=tuned)
+        elif tuned.get("status") == "unavailable":
+            wait_seconds = max(1, int(tuned.get("retry_after_seconds") or 30))
+            raise SiloError(
+                "Nothing is on this channel right now. Try again in about %d seconds."
+                % wait_seconds
+            )
+        else:
+            raise SiloError("Silo returned an unsupported TV tune response.")
         return
 
     if action == "collections":
