@@ -54,6 +54,7 @@ import xbmcaddon
 
 from resources.lib.skipping import SkipTracker, segments as skip_segments
 from resources.lib.playback_capabilities import dolby_vision_source_info
+from resources.lib import tv as silo_tv
 from resources.lib.silo import (
     SiloClient,
     SiloError,
@@ -6526,6 +6527,22 @@ def list_root(client, page=None):
             xbmcplugin.endOfDirectory(HANDLE)
             return
 
+    # Show Live TV only when Silo says this profile is allowed to use it.
+    try:
+        tv_caps = client.tv_capabilities()
+        if (
+            tv_caps.get("state") == "available"
+            and tv_caps.get("allowed")
+            and "live" in (tv_caps.get("supported_modes") or [])
+        ):
+            live_tv_item = xbmcgui.ListItem(label="Live TV")
+            live_tv_item.setArt({"icon": "DefaultTVShows.png"})
+            xbmcplugin.addDirectoryItem(
+                HANDLE, build_url(action="live_tv"), live_tv_item, True
+            )
+    except SiloError as tv_exc:
+        log("Live TV capability check unavailable: %s" % tv_exc, xbmc.LOGDEBUG)
+
     search_item = xbmcgui.ListItem(label="Search")
     xbmcplugin.addDirectoryItem(
         HANDLE,
@@ -11930,6 +11947,31 @@ def router(client):
 
     if action == "watch_party_leave":
         _watch_party_leave()
+        return
+
+    if action == "live_tv":
+        silo_tv.list_live_tv(client, HANDLE, BASE_URL)
+        return
+
+    if action == "tv_channels":
+        silo_tv.list_channels(
+            client, HANDLE, BASE_URL,
+            favorites=str(params.get("favorites") or "").lower() in ("1", "true", "yes"),
+            group=params.get("group") or None,
+            cursor=params.get("cursor") or None,
+        )
+        return
+
+    if action == "tv_groups":
+        silo_tv.list_groups(client, HANDLE, BASE_URL)
+        return
+
+    if action == "tv_on_now":
+        silo_tv.list_on_now(client, HANDLE, BASE_URL)
+        return
+
+    if action == "tv_play":
+        silo_tv.play_live_channel(client, HANDLE, params.get("channel_id"))
         return
 
     if action == "collections":

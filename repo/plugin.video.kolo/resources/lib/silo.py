@@ -2433,6 +2433,71 @@ class SiloClient:
 
         return result
 
+
+    # --------------------------------------------------------------- live TV
+
+    def tv_capabilities(self):
+        """Return TV permissions and supported modes for the active profile."""
+        return self._json("GET", "/api/v2/tv/capabilities") or {}
+
+    def tv_channels(self, cursor=None, mode=None, favorites_only=False, group=None):
+        params = {"limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        if mode:
+            params["mode"] = mode
+        if favorites_only:
+            params["favorites_only"] = "true"
+        if group:
+            params["group"] = group
+        return self._json("GET", "/api/v2/tv/channels", params=params) or {}
+
+    def tv_tune(self, channel_id):
+        return self._json(
+            "POST",
+            "/api/v2/tv/channels/%s/tune" % quote(str(channel_id), safe=""),
+            body={},
+        ) or {}
+
+    def tv_start_session(self, channel_id, player_instance_id, attempt_id,
+                         max_timeshift_window_seconds=300):
+        body = {
+            "installation_id": self._installation_id(),
+            "player_instance_id": player_instance_id,
+            "attempt_id": attempt_id,
+            "max_timeshift_window_seconds": max(0, int(max_timeshift_window_seconds)),
+            "client_capabilities": {},
+        }
+        return self._json(
+            "POST",
+            "/api/v2/tv/channels/%s/session" % quote(str(channel_id), safe=""),
+            body=body,
+            timeout=10,
+        ) or {}
+
+    def tv_get_session(self, session_id):
+        return self._json(
+            "GET",
+            "/api/v2/tv/sessions/%s" % quote(str(session_id), safe=""),
+            timeout=10,
+        ) or {}
+
+    def tv_heartbeat(self, session_id, is_paused=False):
+        return self._json(
+            "POST",
+            "/api/v2/tv/sessions/%s/heartbeat" % quote(str(session_id), safe=""),
+            body={"is_paused": bool(is_paused)},
+            timeout=10,
+        ) or {}
+
+    def tv_stop_session(self, session_id):
+        self._send(
+            "DELETE",
+            "/api/v2/tv/sessions/%s" % quote(str(session_id), safe=""),
+            timeout=10,
+            log_not_found=False,
+        )
+
     # ------------------------------------------------------------ playback
 
     # Fetch and cache the playback capabilities advertised by Silo.
