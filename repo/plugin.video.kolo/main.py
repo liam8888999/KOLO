@@ -9317,6 +9317,13 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
     if not channel_id:
         raise SiloError("No TV channel was selected.")
 
+    # One Kodi Player instance owns the entire virtual channel. Resolve the
+    # first item through the plugin callback, then replace items on that same
+    # player with Player.play(); setResolvedUrl is only valid for the initial
+    # plugin resolution and must not be called again for later programmes.
+    playback_player = _KoloPlaybackPlayer()
+    first_item = True
+
     while current_tune.get("status") == "on_air":
         file_id = current_tune.get("file_id")
         if not file_id:
@@ -9358,10 +9365,21 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         except Exception:
             pass
 
-        playback_player = _KoloPlaybackPlayer()
         playback_player.tv_live_position = lambda tune=current_tune: _tv_live_position(tune)
         playback_player.tv_start_position = join_position
-        xbmcplugin.setResolvedUrl(HANDLE, True, resolved_item)
+        playback_player.tv_start_seek_done = False
+        playback_player.av_started_event.clear()
+        playback_player.playback_ended_event.clear()
+        playback_player.playback_stopped_event.clear()
+        playback_player.playback_error_event.clear()
+
+        if first_item:
+            xbmcplugin.setResolvedUrl(HANDLE, True, resolved_item)
+            first_item = False
+        else:
+            # Continue the existing Kodi player instead of resolving the
+            # plugin URL a second time (which ends the plugin playback owner).
+            playback_player.play(info["url"], resolved_item)
 
         # Scheduled channels move on at slot_end_at. Stop the current file at
         # that boundary, then tune again so the next scheduled item is selected.
