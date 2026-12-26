@@ -9315,9 +9315,9 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
             tag.setTitle(title)
             tag.setMediaType("video")
             slot_end_epoch = _tv_timestamp(current_tune.get("slot_end_at"))
-            program_start_epoch = _tv_timestamp(program.get("start_at"))
-            if slot_end_epoch and program_start_epoch:
-                tag.setDuration(max(1, int(round(slot_end_epoch - program_start_epoch))))
+            if slot_end_epoch:
+                remaining = max(0.0, slot_end_epoch - time.time())
+                tag.setDuration(max(1, int(round(join_position + remaining))))
             tag.setResumePoint(0.0, 0.0)
             if program.get("overview"):
                 tag.setPlot(str(program.get("overview")))
