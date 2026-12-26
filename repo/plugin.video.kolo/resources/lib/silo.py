@@ -2456,7 +2456,6 @@ class SiloClient:
         return self._json(
             "POST",
             "/api/v2/tv/channels/%s/tune" % quote(str(channel_id), safe=""),
-            body={},
         ) or {}
 
     def tv_start_session(self, channel_id, player_instance_id, attempt_id,
