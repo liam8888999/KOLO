@@ -351,6 +351,11 @@ class _KoloPlaybackPlayer(xbmc.Player):
         # Set only for scheduled TV playback. The channel clock continues while
         # the viewer pauses or rewinds, so forward seeks are clamped to live.
         self.tv_live_position = None
+        # Kodi does not reliably apply a playback start position from the
+        # resolved ListItem. Scheduled TV seeks once the actual stream is
+        # playing, matching the first-party clients' post-load seek.
+        self.tv_start_position = None
+        self.tv_start_seek_done = False
         self.tv_seek_guard_until = 0.0
 
     def onPlayBackSeek(self, time_value, seek_offset):
@@ -9287,8 +9292,9 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         if not file_id:
             raise SiloError("Silo returned an on-air channel without a file.")
 
-        # The tune position is sent to Silo for the TV playback session;
-        # Kodi must also apply StartOffset once the resolved stream is ready.
+        # The first-party clients compute the live position from the tune
+        # when they build the playback start request. Keep that exact position
+        # so Kodi can seek after its decoder has actually started.
         join_position = _tv_live_position(current_tune)
         info = client.start_playback(
             file_id,
@@ -9306,9 +9312,6 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         resolved_item = xbmcgui.ListItem(path=info["url"])
         resolved_item.setProperty("OverrideInfotag", "true")
         resolved_item.setProperty("IsPlayable", "true")
-        # StartOffset is applied by Kodi when the resolved stream is ready and
-        # bypasses the ordinary library Resume/Start-over prompt.
-        resolved_item.setProperty("StartOffset", "%.3f" % join_position)
         tag = resolved_item.getVideoInfoTag()
         try:
             tag.setTitle(title)
@@ -9327,6 +9330,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
 
         playback_player = _KoloPlaybackPlayer()
         playback_player.tv_live_position = lambda tune=current_tune: _tv_live_position(tune)
+        playback_player.tv_start_position = join_position
         xbmcplugin.setResolvedUrl(HANDLE, True, resolved_item)
 
         # Scheduled channels move on at slot_end_at. Stop the current file at
@@ -10256,6 +10260,51 @@ def track_progress(
 
     if getattr(player, "playback_error_event", None):
         player.playback_error_event.clear()
+
+    # Mirror the first-party clients: the server receives start_position, but
+    # the client also positions its native decoder after the stream is ready.
+    # A resolved ListItem StartOffset is not reliable for plugin-resolved
+    # streams, so seek the running Kodi player and verify where it landed.
+    tv_start_position = getattr(player, "tv_start_position", None)
+    if tv_start_position is not None and not getattr(player, "tv_start_seek_done", False):
+        try:
+            tv_start_position = max(0.0, float(tv_start_position))
+        except (TypeError, ValueError):
+            tv_start_position = None
+
+        if tv_start_position is not None:
+            landed = False
+            for attempt in range(6):
+                if not player.isPlaying() or monitor.abortRequested():
+                    break
+                try:
+                    player.seekTime(tv_start_position)
+                    xbmc.sleep(250)
+                    actual_position = float(player.getTime())
+                    if abs(actual_position - tv_start_position) <= 5.0:
+                        landed = True
+                        break
+                except Exception as exc:
+                    log(
+                        "Scheduled TV start seek failed (attempt %d): %s"
+                        % (attempt + 1, exc),
+                        xbmc.LOGWARNING,
+                    )
+                    xbmc.sleep(250)
+
+            player.tv_start_seek_done = landed
+            if landed:
+                log(
+                    "Kodi positioned scheduled TV at %.3fs after stream startup."
+                    % tv_start_position,
+                    xbmc.LOGINFO,
+                )
+            else:
+                log(
+                    "Kodi did not confirm the scheduled TV start position %.3fs."
+                    % tv_start_position,
+                    xbmc.LOGWARNING,
+                )
 
     # Kodi can apply a resume bookmark from its local database after the
     # resolved URL has been opened. If Silo says there is no resume state but
