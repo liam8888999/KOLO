@@ -309,6 +309,13 @@ def play_live_channel(client, handle, channel_id, tuned=None):
         except Exception:
             pass
 
+        for key, value in program.items():
+            if value is not None and value != "":
+                try:
+                    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str) if isinstance(value, (dict, list)) else str(value)
+                    list_item.setProperty("Kolo.TV.ProgramSchedule.%s" % key, encoded)
+                except Exception:
+                    pass
         for key, value in program_detail.items():
             if value is not None and value != "":
                 try:
