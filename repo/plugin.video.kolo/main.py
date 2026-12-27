@@ -356,6 +356,10 @@ class _KoloPlaybackPlayer(xbmc.Player):
         # playing, matching the first-party clients' post-load seek.
         self.tv_start_position = None
         self.tv_start_seek_done = False
+        # Scheduled TV sets this when the slot ends. The monitor then closes
+        # the outgoing Silo session without stopping Kodi's player window;
+        # the next programme replaces the current item in-place.
+        self.tv_transition_event = threading.Event()
         self.tv_seek_guard_until = 0.0
 
     def onPlayBackSeek(self, time_value, seek_offset):
@@ -9368,6 +9372,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         playback_player.tv_live_position = lambda tune=current_tune: _tv_live_position(tune)
         playback_player.tv_start_position = join_position
         playback_player.tv_start_seek_done = False
+        playback_player.tv_transition_event.clear()
         playback_player.av_started_event.clear()
         playback_player.playback_ended_event.clear()
         playback_player.playback_stopped_event.clear()
@@ -9389,12 +9394,12 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         if slot_end_epoch:
             delay = max(0.0, slot_end_epoch - time.time())
             def stop_at_slot_end():
+                # Do not call Player.stop() here: it closes Kodi's video
+                # window and is the visible gap between scheduled programmes.
+                # Wake the playback monitor so it can close the old Silo
+                # session while Kodi continues displaying the current player.
                 slot_ended.set()
-                try:
-                    if playback_player.isPlaying():
-                        playback_player.stop()
-                except Exception:
-                    pass
+                playback_player.tv_transition_event.set()
             slot_timer = threading.Timer(delay, stop_at_slot_end)
             slot_timer.daemon = True
             slot_timer.start()
@@ -9410,10 +9415,11 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
                     force_start_zero=False,
                     playback_player=playback_player,
                 )
-            _wait_for_natural_playback_end(
-                playback_player,
-                startup_timeout=30.0 if not session_id else 0.0,
-            )
+            if not slot_ended.is_set():
+                _wait_for_natural_playback_end(
+                    playback_player,
+                    startup_timeout=30.0 if not session_id else 0.0,
+                )
         finally:
             if slot_timer:
                 slot_timer.cancel()
@@ -10874,6 +10880,13 @@ def track_progress(
 
     while True:
         if monitor.abortRequested():
+            break
+        # A scheduled TV slot boundary is a programme handover, not a user
+        # stop. Leave the decoder/player running until the caller attaches the
+        # next item, but finish reporting this programme's Silo session.
+        tv_transition_event = getattr(player, "tv_transition_event", None)
+        if tv_transition_event is not None and tv_transition_event.is_set():
+            log("Scheduled TV slot ended; handing the running player to the next programme.", xbmc.LOGINFO)
             break
 
         now = time.time()
