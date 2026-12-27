@@ -9391,17 +9391,17 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
     except Exception:
         pass
 
-    if episode and series_title:
-        try:
-            tag.setTvShowTitle(str(series_title))
-        except Exception:
-            pass
-    for value, setter in ((season, "setSeason"), (episode_number, "setEpisode")):
-        if value is not None:
-            try:
-                getattr(tag, setter)(int(value))
-            except Exception:
-                pass
+    # Keep episode identity in add-on properties and the label, not in
+    # Kodi's native episode identifiers. Kodi 21 can otherwise expose video
+    # library watched/unwatched actions for plugin streams even with an empty
+    # media type.
+    for key, value in (
+        ("ProgramSeriesTitle", series_title),
+        ("ProgramSeason", season),
+        ("ProgramEpisode", episode_number),
+    ):
+        if value is not None and value != "":
+            list_item.setProperty("Kolo.TV." + key, str(value))
 
     overview = (
         detail.get("overview") or detail.get("description")
@@ -9607,11 +9607,54 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
         if value is not None and value != "":
             list_item.setProperty("Kolo.TV." + key, str(value).lower() if isinstance(value, bool) else str(value))
 
-    if next_program.get("title"):
-        next_title = next_summary.get("series_title") or next_program.get("title")
-        if next_summary.get("type") == "episode":
-            next_title = "%s - %s" % (next_title, next_summary.get("title") or next_program.get("subtitle") or "")
-        list_item.setProperty("Kolo.TV.NextProgramTitle", str(next_title))
+    if next_program or next_summary:
+        next_series = (
+            next_summary.get("series_title")
+            or next_program.get("series_title")
+            or next_program.get("title")
+            or next_summary.get("title")
+        )
+        next_episode_title = (
+            next_summary.get("title")
+            or next_program.get("subtitle")
+            or ""
+        )
+        next_season = (
+            next_program.get("season_number")
+            if next_program.get("season_number") is not None
+            else next_summary.get("season_number")
+        )
+        next_episode = (
+            next_program.get("episode_number")
+            if next_program.get("episode_number") is not None
+            else next_summary.get("episode_number")
+        )
+        next_is_episode = (
+            str(next_summary.get("type") or "").lower() == "episode"
+            or next_season is not None
+            or next_episode is not None
+        )
+        next_label = str(next_series or "Next programme")
+        if next_is_episode:
+            if next_season is not None and next_episode is not None:
+                try:
+                    next_label += "  S%02dE%02d" % (int(next_season), int(next_episode))
+                except (TypeError, ValueError):
+                    pass
+            if next_episode_title and next_episode_title != next_series:
+                next_label += "  -  " + str(next_episode_title)
+        elif next_episode_title and next_episode_title != next_series:
+            next_label += "  -  " + str(next_episode_title)
+        list_item.setProperty("Kolo.TV.NextProgramTitle", str(next_label))
+        list_item.setProperty("Kolo.TV.NextProgramLabel", str(next_label))
+        if next_series:
+            list_item.setProperty("Kolo.TV.NextProgramSeriesTitle", str(next_series))
+        if next_season is not None:
+            list_item.setProperty("Kolo.TV.NextProgramSeason", str(next_season))
+        if next_episode is not None:
+            list_item.setProperty("Kolo.TV.NextProgramEpisode", str(next_episode))
+        if next_episode_title:
+            list_item.setProperty("Kolo.TV.NextProgramEpisodeTitle", str(next_episode_title))
         if next_program.get("start_at"):
             list_item.setProperty("Kolo.TV.NextProgramStart", str(next_program["start_at"]))
 
@@ -9698,7 +9741,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
             if slot_end_epoch:
                 remaining = max(0.0, slot_end_epoch - time.time())
                 tag.setDuration(max(1, int(round(join_position + remaining))))
-            tag.setResumePoint(0.0, 0.0)
+            # Do not create a VideoInfoTag resume point for a live slot.
         except Exception:
             pass
 
