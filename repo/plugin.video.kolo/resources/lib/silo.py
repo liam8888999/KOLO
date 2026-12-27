@@ -2458,6 +2458,16 @@ class SiloClient:
             "/api/v2/tv/channels/%s/tune" % quote(str(channel_id), safe=""),
         ) or {}
 
+    def tv_on_now(self, channel_id, upcoming=1):
+        """Return the current and upcoming scheduled programmes for one channel."""
+        params = {
+            "channel_id": str(channel_id),
+            "limit": 1,
+        }
+        if upcoming:
+            params["upcoming"] = max(1, min(10, int(upcoming)))
+        return self._json("GET", "/api/v2/tv/on-now", params=params) or {}
+
     def tv_start_session(self, channel_id, player_instance_id, attempt_id,
                          max_timeshift_window_seconds=300):
         body = {
