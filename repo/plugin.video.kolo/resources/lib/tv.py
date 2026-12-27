@@ -248,7 +248,6 @@ def play_live_channel(client, handle, channel_id, tuned=None):
         list_item.setProperty("SupportsMarkUnwatched", "false")
         list_item.setProperty("SupportsResetResumePoint", "false")
         list_item.setProperty("Kolo.TV.ChannelID", channel_id)
-        list_item.setProperty("Kolo.TV.ChannelName", str(session.get("channel_name") or "Live TV"))
         program = tuned.get("program") or {}
         program_detail = {}
         if program.get("id"):
@@ -256,16 +255,60 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                 program_detail = _body(client.tv_program(program["id"]))
             except Exception as exc:
                 log("Unable to retrieve live TV programme details: %s" % exc, xbmc.LOGDEBUG)
+
+        on_now_item = {}
+        try:
+            on_now_data = _body(client.tv_on_now(channel_id, upcoming=1))
+            on_now_items = on_now_data.get("items") or []
+            if on_now_items:
+                on_now_item = on_now_items[0]
+        except Exception as exc:
+            log("Unable to retrieve live TV channel context: %s" % exc, xbmc.LOGDEBUG)
+        channel = on_now_item.get("channel") or {}
+        next_slot = on_now_item.get("next") or {}
+        next_program = next_slot.get("program") or {}
+        next_summary = next_slot.get("summary") or {}
+        channel_name = str(channel.get("name") or "Live TV")
+        list_item.setProperty("Kolo.TV.ChannelName", channel_name)
+        list_item.setProperty("StationName", channel_name)
+
         tag = list_item.getVideoInfoTag()
         try:
             tag.setMediaType("")
-            tag.setTitle(str(program_detail.get("title") or program.get("title") or "Live TV"))
+            tag.setTitle(str(program_detail.get("subtitle") or program_detail.get("title") or program.get("subtitle") or program.get("title") or channel_name))
             if program_detail.get("description"):
                 tag.setPlot(str(program_detail["description"]))
+                tag.setPlotOutline(str(program_detail["description"]))
             if program_detail.get("language"):
                 tag.setOriginalLanguage(str(program_detail["language"]))
+            if program_detail.get("categories"):
+                tag.setGenres([str(value) for value in program_detail["categories"] if value])
+            if program_detail.get("rating"):
+                tag.setMpaa(str(program_detail["rating"]))
+            if program_detail.get("start_at"):
+                tag.setFirstAired(str(program_detail["start_at"])[:10])
         except Exception:
             pass
+
+        directors = []
+        writers = []
+        for credit in program_detail.get("credits") or []:
+            if not isinstance(credit, dict) or not credit.get("name"):
+                continue
+            role = str(credit.get("role") or "").lower()
+            name = str(credit["name"])
+            if role == "director":
+                directors.append(name)
+            elif role in ("writer", "adapter"):
+                writers.append(name)
+        try:
+            if directors:
+                tag.setDirectors(directors)
+            if writers:
+                tag.setWriters(writers)
+        except Exception:
+            pass
+
         for key, value in program_detail.items():
             if value is not None and value != "":
                 try:
@@ -273,9 +316,22 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                     list_item.setProperty("Kolo.TV.Program.%s" % key, encoded)
                 except Exception:
                     pass
+        for prefix, values in (("Channel", channel), ("NextProgram", next_program), ("NextSummary", next_summary)):
+            for key, value in values.items():
+                if value is not None and value != "":
+                    try:
+                        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str) if isinstance(value, (dict, list)) else str(value)
+                        list_item.setProperty("Kolo.TV.%s.%s" % (prefix, key), encoded)
+                    except Exception:
+                        pass
+        if next_program.get("title"):
+            list_item.setProperty("Kolo.TV.NextProgramTitle", str(next_summary.get("series_title") or next_summary.get("title") or next_program["title"]))
+        if channel.get("logo_url"):
+            logo_url = client.abs_url(channel["logo_url"])
+            list_item.setArt({"thumb": logo_url, "icon": logo_url, "clearlogo": logo_url})
         if program_detail.get("image_url"):
             image_url = client.abs_url(program_detail["image_url"])
-            list_item.setArt({"thumb": image_url, "icon": image_url, "landscape": image_url})
+            list_item.setArt({"landscape": image_url})
         xbmcplugin.setResolvedUrl(handle, True, list_item)
 
         monitor = xbmc.Monitor()
