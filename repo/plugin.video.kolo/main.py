@@ -9420,6 +9420,51 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
         except Exception:
             pass
 
+    for field, setter in (("original_title", "setOriginalTitle"), ("sort_title", "setSortTitle")):
+        if detail.get(field):
+            try:
+                getattr(tag, setter)(str(detail[field]))
+            except Exception:
+                pass
+
+    unique_ids = {}
+    for source in ("imdb", "tmdb", "tvdb", "anidb"):
+        value = detail.get(source + "_id")
+        if value:
+            unique_ids[source] = str(value)
+    provider_ids = detail.get("provider_ids") or {}
+    if isinstance(provider_ids, dict):
+        for source, value in provider_ids.items():
+            if value and source not in unique_ids:
+                unique_ids[str(source).lower()] = str(value)
+    if unique_ids:
+        try:
+            tag.setUniqueIDs(unique_ids, "tmdb" if "tmdb" in unique_ids else next(iter(unique_ids)))
+        except Exception:
+            pass
+
+    ratings = {}
+    for source in ("imdb", "tmdb"):
+        value = detail.get("rating_" + source)
+        try:
+            if value is not None and float(value) > 0:
+                ratings[source] = (float(value), int(detail.get("votes_" + source) or 0))
+        except (TypeError, ValueError):
+            pass
+    if ratings:
+        try:
+            tag.setRatings(ratings, "tmdb" if "tmdb" in ratings else next(iter(ratings)))
+        except Exception:
+            pass
+    else:
+        star_rating = program.get("star_rating") or detail.get("star_rating")
+        try:
+            if star_rating:
+                numeric_rating = str(star_rating).split("/", 1)[0].strip()
+                tag.setRating(float(numeric_rating), 0, "guide", True)
+        except (TypeError, ValueError):
+            pass
+
     year = program.get("year") or summary.get("year") or detail.get("year")
     try:
         if int(year or 0) > 0:
@@ -9502,6 +9547,8 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
             pass
 
     credits = program.get("credits") or detail.get("credits") or []
+    directors = []
+    writers = []
     for credit in credits:
         if not isinstance(credit, dict):
             continue
@@ -9509,13 +9556,17 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
         name = str(credit.get("name") or "").strip()
         if not name:
             continue
-        try:
-            if role == "director":
-                tag.setDirectors(list(set(tag.getDirectors() + [name])))
-            elif role in ("writer", "adapter"):
-                tag.setWriters(list(set(tag.getWriters() + [name])))
-        except Exception:
-            pass
+        if role == "director" and name not in directors:
+            directors.append(name)
+        elif role in ("writer", "adapter") and name not in writers:
+            writers.append(name)
+    try:
+        if directors:
+            tag.setDirectors(directors)
+        if writers:
+            tag.setWriters(writers)
+    except Exception:
+        pass
 
     poster = detail.get("poster_url") or summary.get("poster_url")
     backdrop = detail.get("backdrop_url") or summary.get("backdrop_url")
