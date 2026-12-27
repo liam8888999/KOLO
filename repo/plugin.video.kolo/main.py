@@ -9647,6 +9647,10 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
             next_label += "  -  " + str(next_episode_title)
         list_item.setProperty("Kolo.TV.NextProgramTitle", str(next_label))
         list_item.setProperty("Kolo.TV.NextProgramLabel", str(next_label))
+        try:
+            list_item.setLabel2("Next: " + str(next_label))
+        except Exception:
+            pass
         if next_series:
             list_item.setProperty("Kolo.TV.NextProgramSeriesTitle", str(next_series))
         if next_season is not None:
