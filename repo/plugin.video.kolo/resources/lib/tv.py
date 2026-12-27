@@ -285,8 +285,6 @@ def play_live_channel(client, handle, channel_id, tuned=None):
             if program_detail.get("description"):
                 tag.setPlot(str(program_detail["description"]))
                 tag.setPlotOutline(str(program_detail["description"]))
-            if program_detail.get("language"):
-                tag.setOriginalLanguage(str(program_detail["language"]))
             if program_detail.get("categories"):
                 tag.setGenres([str(value) for value in program_detail["categories"] if value])
             if program_detail.get("rating"):
@@ -295,6 +293,15 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                 tag.setFirstAired(str(program_detail["start_at"])[:10])
         except Exception:
             pass
+
+        # Original-language support was added to Kodi's Python InfoTagVideo
+        # after the add-on's Kodi 21 baseline. Keep the raw language property
+        # above for older Kodi versions and use the native setter when present.
+        if program_detail.get("language"):
+            try:
+                tag.setOriginalLanguage(str(program_detail["language"]))
+            except Exception:
+                pass
 
         directors = []
         writers = []
