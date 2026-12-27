@@ -289,6 +289,11 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                 tag.setGenres([str(value) for value in program_detail["categories"] if value])
             if program_detail.get("rating"):
                 tag.setMpaa(str(program_detail["rating"]))
+            if program_detail.get("year"):
+                tag.setYear(int(program_detail["year"]))
+            if program_detail.get("star_rating"):
+                star_rating = str(program_detail["star_rating"]).split("/", 1)[0].strip()
+                tag.setRating(float(star_rating), 0, "guide", True)
             if program_detail.get("start_at"):
                 tag.setFirstAired(str(program_detail["start_at"])[:10])
         except Exception:
