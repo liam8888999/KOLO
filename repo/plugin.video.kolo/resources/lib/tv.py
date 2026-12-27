@@ -41,7 +41,7 @@ def list_live_tv(client, handle, base_url):
     list_channels(client, handle, base_url)
 
 
-def _add_channel(handle, base_url, channel, favorites=False):
+def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=None):
     channel_id = channel.get("id")
     if not channel_id:
         return
@@ -50,9 +50,23 @@ def _add_channel(handle, base_url, channel, favorites=False):
     label = ("%s  " % number if number else "") + name
     now = channel.get("now") or {}
     program = now.get("program") or {}
-    title = program.get("title") or (now.get("summary") or {}).get("title")
+    summary = now.get("summary") or {}
+    title = summary.get("series_title") or summary.get("title") or program.get("title")
+    subtitle = summary.get("title") or program.get("subtitle")
     if title:
         label += "  -  " + str(title)
+        if summary.get("type") == "episode" or program.get("episode_number") is not None:
+            season = summary.get("season_number", program.get("season_number"))
+            episode = summary.get("episode_number", program.get("episode_number"))
+            if season is not None and episode is not None:
+                try:
+                    label += "  S%02dE%02d" % (int(season), int(episode))
+                except (TypeError, ValueError):
+                    pass
+            if subtitle and str(subtitle) != str(title):
+                label += "  -  " + str(subtitle)
+        elif subtitle and str(subtitle) != str(title):
+            label += "  -  " + str(subtitle)
     item = xbmcgui.ListItem(label=label)
     # A plugin channel is not a Kodi video-library title. Leave its media type
     # unset so it has no watched/unwatched state or video context actions.
@@ -74,7 +88,6 @@ def _add_channel(handle, base_url, channel, favorites=False):
         item.setProperty("Kolo.TV.ChannelRating", str(channel.get("content_rating")))
     if title:
         item.setProperty("Kolo.TV.NowTitle", str(title))
-    summary = now.get("summary") or {}
     program = now.get("program") or {}
     for key, value in (("Now", program), ("NowSummary", summary)):
         for field, field_value in value.items():
@@ -99,10 +112,37 @@ def _add_channel(handle, base_url, channel, favorites=False):
     art = {}
     logo = channel.get("logo_url") or channel.get("logo")
     if logo:
+        logo = client.abs_url(logo)
         art["thumb"] = logo
         art["icon"] = logo
+        art["clearlogo"] = logo
+    poster = summary.get("poster_url")
+    backdrop = summary.get("backdrop_url")
+    if poster:
+        art["poster"] = client.abs_url(poster)
+    if backdrop:
+        art["fanart"] = client.abs_url(backdrop)
+        art["landscape"] = client.abs_url(backdrop)
+    program_image = program.get("image_url")
+    if program_image:
+        art.setdefault("landscape", client.abs_url(program_image))
     if art:
         item.setArt(art)
+    if next_slot:
+        next_program = next_slot.get("program") or {}
+        next_summary = next_slot.get("summary") or {}
+        next_title = next_summary.get("series_title") or next_summary.get("title") or next_program.get("title")
+        if next_title:
+            item.setProperty("Kolo.TV.NextTitle", str(next_title))
+        if next_program.get("start_at"):
+            item.setProperty("Kolo.TV.NextStart", str(next_program["start_at"]))
+        for field, value in next_summary.items():
+            if value is not None and value != "":
+                try:
+                    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str) if isinstance(value, (dict, list)) else str(value)
+                    item.setProperty("Kolo.TV.NextSummary.%s" % field, encoded)
+                except Exception:
+                    pass
     xbmcplugin.addDirectoryItem(
         handle,
         _url(base_url, action="tv_play", channel_id=channel_id),
@@ -117,7 +157,7 @@ def list_channels(client, handle, base_url, favorites=False, group=None, cursor=
     ))
     items = data.get("items") or []
     for channel in items:
-        _add_channel(handle, base_url, channel, favorites)
+        _add_channel(client, handle, base_url, channel, favorites)
     page = data.get("page") or {}
     next_cursor = page.get("next_cursor") if page.get("has_more") else None
     if next_cursor:
@@ -148,12 +188,12 @@ def list_groups(client, handle, base_url):
 
 def list_on_now(client, handle, base_url):
     data = _body(client._json(
-        "GET", "/api/v2/tv/on-now", params={"mode": "live", "limit": 50}
+        "GET", "/api/v2/tv/on-now", params={"mode": "live", "limit": 50, "upcoming": 1}
     ) or {})
     for entry in data.get("items") or []:
         channel = entry.get("channel") or {}
         channel["now"] = entry.get("now") or {}
-        _add_channel(handle, base_url, channel)
+        _add_channel(client, handle, base_url, channel, next_slot=entry.get("next"))
     xbmcplugin.setContent(handle, "files")
     xbmcplugin.endOfDirectory(handle)
 
