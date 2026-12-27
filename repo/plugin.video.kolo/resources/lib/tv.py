@@ -3,8 +3,11 @@
 from __future__ import absolute_import
 
 import json
+import os
 import time
 import uuid
+
+import xbmcvfs
 
 import xbmc
 import xbmcgui
@@ -24,6 +27,241 @@ def _url(base_url, **params):
     return base_url + "?" + urlencode(params)
 
 
+def _bookmark_path():
+    return xbmcvfs.translatePath(
+        "special://profile/addon_data/plugin.video.kolo/tv_bookmarks.json"
+    )
+
+
+def _load_bookmarks():
+    try:
+        with open(_bookmark_path(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_bookmarks(bookmarks):
+    path = _bookmark_path()
+    directory = os.path.dirname(path)
+    if directory and not xbmcvfs.exists(directory):
+        xbmcvfs.mkdirs(directory)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(bookmarks, handle, ensure_ascii=False, indent=2)
+
+
+def _json_rpc(method, params):
+    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    try:
+        response = json.loads(xbmc.executeJSONRPC(json.dumps(request)))
+    except Exception as exc:
+        raise SiloError("Kodi could not update the TV playlist: %s" % exc)
+    if response.get("error"):
+        raise SiloError(
+            "Kodi rejected the TV playlist operation: %s"
+            % response["error"].get("message", "unknown error")
+        )
+    return response.get("result")
+
+
+def _add_channel_context_menu(item, base_url, channel):
+    channel_id = str(channel.get("id") or "")
+    if not channel_id:
+        return
+    is_bookmarked = channel_id in _load_bookmarks()
+    channel_name = str(channel.get("name") or "Live TV")
+    commands = [
+        (
+            "Remove from Bookmarks" if is_bookmarked else "Add to Bookmarks",
+            "RunPlugin(%s)" % _url(
+                base_url, action="tv_bookmark", channel_id=channel_id,
+                value="0" if is_bookmarked else "1"
+            ),
+        ),
+        (
+            "Switch to channel",
+            "RunPlugin(%s)" % _url(base_url, action="tv_play", channel_id=channel_id),
+        ),
+        (
+            "Play next",
+            "RunPlugin(%s)" % _url(
+                base_url, action="tv_playlist", channel_id=channel_id, mode="next"
+            ),
+        ),
+        (
+            "Queue item",
+            "RunPlugin(%s)" % _url(
+                base_url, action="tv_playlist", channel_id=channel_id, mode="queue"
+            ),
+        ),
+        (
+            "Information",
+            "RunPlugin(%s)" % _url(
+                base_url, action="tv_information", channel_id=channel_id
+            ),
+        ),
+        (
+            "Add to favourites",
+            "AddToFavourites(%s,%s)" % (
+                _url(base_url, action="tv_play", channel_id=channel_id),
+                channel_name.replace(",", " "),
+            ),
+        ),
+        (
+            "Play from here",
+            "RunPlugin(%s)" % _url(
+                base_url, action="tv_playlist", channel_id=channel_id, mode="from_here"
+            ),
+        ),
+    ]
+    item.setContextMenuItems(commands)
+
+
+def bookmark_channel(client, channel_id, enabled):
+    channel_id = str(channel_id or "").strip()
+    if not channel_id:
+        raise SiloError("No TV channel was selected.")
+    bookmarks = _load_bookmarks()
+    if enabled:
+        data = _body(client.tv_channels())
+        channel = next(
+            (entry for entry in (data.get("items") or [])
+             if str(entry.get("id") or "") == channel_id),
+            None,
+        )
+        if not channel:
+            raise SiloError("The selected channel could not be found.")
+        bookmarks[channel_id] = {
+            "id": channel_id,
+            "name": str(channel.get("name") or "Live TV"),
+            "number": channel.get("number"),
+            "logo_url": channel.get("logo_url") or channel.get("logo"),
+        }
+        message = "Added to TV Bookmarks"
+    else:
+        bookmarks.pop(channel_id, None)
+        message = "Removed from TV Bookmarks"
+    _save_bookmarks(bookmarks)
+    xbmcgui.Dialog().notification("Kolo", message)
+
+
+def list_bookmarks(client, handle, base_url):
+    bookmarks = _load_bookmarks()
+    if not bookmarks:
+        xbmcgui.Dialog().notification("Kolo", "You have no bookmarked TV channels.")
+        xbmcplugin.endOfDirectory(handle)
+        return
+    data = _body(client.tv_channels())
+    channels = {
+        str(entry.get("id")): entry
+        for entry in (data.get("items") or [])
+        if entry.get("id") is not None
+    }
+    for channel_id, saved in bookmarks.items():
+        _add_channel(client, handle, base_url, channels.get(str(channel_id), dict(saved)))
+    xbmcplugin.setContent(handle, "files")
+    xbmcplugin.endOfDirectory(handle)
+
+
+def show_channel_information(client, channel_id):
+    tuned = _body(client.tv_tune(channel_id))
+    program = tuned.get("program") or {}
+    detail = {}
+    if program.get("id"):
+        try:
+            detail = _body(client.tv_program(program["id"]))
+        except Exception:
+            pass
+    on_now = {}
+    try:
+        result = _body(client.tv_on_now(channel_id, upcoming=1))
+        entries = result.get("items") or []
+        if entries:
+            on_now = entries[0]
+    except Exception:
+        pass
+    channel = on_now.get("channel") or {}
+    current = on_now.get("now") or {}
+    current_summary = current.get("summary") or {}
+    next_slot = on_now.get("next") or {}
+    next_program = next_slot.get("program") or {}
+    next_summary = next_slot.get("summary") or {}
+    season = current_summary.get("season_number", program.get("season_number"))
+    episode = current_summary.get("episode_number", program.get("episode_number"))
+    lines = [
+        str(channel.get("name") or "Live TV"),
+        ("Channel: %s" % channel.get("number")) if channel.get("number") else "",
+        "",
+        "NOW",
+        str(current_summary.get("series_title") or current_summary.get("title")
+            or program.get("title") or "No programme information"),
+        str(detail.get("description") or current_summary.get("overview") or ""),
+    ]
+    if season is not None and episode is not None:
+        try:
+            lines.append("Episode: S%02dE%02d" % (int(season), int(episode)))
+        except (TypeError, ValueError):
+            pass
+    lines.extend([
+        "",
+        "NEXT",
+        str(next_summary.get("series_title") or next_summary.get("title")
+            or next_program.get("title") or "Not available"),
+    ])
+    if next_program.get("start_at"):
+        lines.append("Starts: %s" % next_program["start_at"])
+    xbmcgui.Dialog().textviewer(
+        "Channel information", "\\n".join(line for line in lines if line is not None)
+    )
+
+
+def _playlist_channel(client, base_url, channel_id, mode):
+    mode = str(mode or "queue").lower()
+    url = _url(base_url, action="tv_play", channel_id=channel_id)
+    if mode == "from_here":
+        data = _body(client.tv_channels())
+        channels = data.get("items") or []
+        ids = [str(entry.get("id")) for entry in channels if entry.get("id") is not None]
+        if str(channel_id) not in ids:
+            raise SiloError("The selected channel is not in the current channel list.")
+        ids = ids[ids.index(str(channel_id)):]
+        _json_rpc("Playlist.Clear", {"playlistid": 1})
+        for item_id in ids:
+            _json_rpc("Playlist.Add", {
+                "playlistid": 1,
+                "item": {"file": _url(base_url, action="tv_play", channel_id=item_id)},
+            })
+        _json_rpc("Player.Open", {"item": {"playlistid": 1, "position": 0}})
+        return
+
+    active = _json_rpc("Player.GetActivePlayers", {}) or []
+    video_player = next(
+        (entry for entry in active if entry.get("type") == "video"), None
+    )
+    if mode == "next" and video_player:
+        current = _json_rpc("Player.GetItem", {
+            "playerid": video_player["playerid"], "properties": ["file"]
+        }) or {}
+        playlist = _json_rpc("Playlist.GetItems", {
+            "playlistid": 1, "properties": ["file"]
+        }) or {}
+        current_file = (current.get("item") or {}).get("file")
+        position = 0
+        for index, entry in enumerate(playlist.get("items") or []):
+            if entry.get("file") == current_file:
+                position = index + 1
+                break
+        _json_rpc("Playlist.Insert", {
+            "playlistid": 1, "position": position, "item": {"file": url}
+        })
+        return
+
+    _json_rpc("Playlist.Add", {"playlistid": 1, "item": {"file": url}})
+    if not video_player:
+        _json_rpc("Player.Open", {"item": {"playlistid": 1, "position": 0}})
+
+
 def list_live_tv(client, handle, base_url):
     """Open Live TV directly as a flat channel list."""
     caps = _body(client.tv_capabilities())
@@ -38,6 +276,11 @@ def list_live_tv(client, handle, base_url):
         xbmcplugin.endOfDirectory(handle, succeeded=False)
         return
 
+    bookmarks_item = xbmcgui.ListItem(label="TV Bookmarks")
+    bookmarks_item.setArt({"icon": "DefaultFavourites.png"})
+    xbmcplugin.addDirectoryItem(
+        handle, _url(base_url, action="tv_bookmarks"), bookmarks_item, True
+    )
     list_channels(client, handle, base_url)
 
 
@@ -175,6 +418,7 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
                     item.setProperty("Kolo.TV.NextSummary.%s" % field, encoded)
                 except Exception:
                     pass
+    _add_channel_context_menu(item, base_url, channel)
     xbmcplugin.addDirectoryItem(
         handle,
         _url(base_url, action="tv_play", channel_id=channel_id),
