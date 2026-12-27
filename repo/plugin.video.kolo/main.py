@@ -9413,7 +9413,9 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         slot_ended = threading.Event()
         slot_timer = None
         if slot_end_epoch:
-            # Match the official client: allow a small server-clock boundary\n            # slack before asking for the next slot.\n            delay = max(0.0, slot_end_epoch + 0.4 - time.time())
+            # Match the official client: allow a small server-clock boundary
+            # slack before asking for the next slot.
+            delay = max(0.0, slot_end_epoch + 0.4 - time.time())
             def stop_at_slot_end():
                 # Do not call Player.stop() here: it closes Kodi's video
                 # window and is the visible gap between scheduled programmes.
