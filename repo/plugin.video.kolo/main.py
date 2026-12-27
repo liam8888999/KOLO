@@ -9732,6 +9732,18 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         resolved_item = xbmcgui.ListItem(path=info["url"])
         resolved_item.setProperty("OverrideInfotag", "true")
         resolved_item.setProperty("IsPlayable", "true")
+        resolved_item.setProperty("Kolo.TV.IsLive", "true")
+        resolved_item.setProperty("Kolo.TV.StreamType", "live")
+        # Scheduled slots may be direct files or HLS depending on the
+        # server's playback plan. Identify HLS only when the returned URL or
+        # delivery metadata actually says HLS; never force an adaptive addon.
+        playback_url_path = urlparse(str(info["url"])).path.lower()
+        delivery_type = str(info.get("delivery") or info.get("delivery_type") or "").lower()
+        if playback_url_path.endswith(".m3u8") or "hls" in delivery_type:
+            resolved_item.setMimeType("application/vnd.apple.mpegurl")
+            resolved_item.setContentLookup(False)
+            resolved_item.setProperty("Kolo.TV.StreamType", "hls")
+        resolved_item.setProperty("IsInternetStream", "true")
         resolved_item.setProperty("Kolo.TV.ChannelID", channel_id)
         resolved_item.setProperty("Kolo.TV.ProgramTitle", str(program.get("subtitle") or program.get("title") or "Live TV"))
         _tv_apply_program_metadata(
