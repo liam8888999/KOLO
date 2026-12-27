@@ -454,8 +454,13 @@ def _wait_for_natural_playback_end(playback_player, startup_timeout=30.0,
         return playback_player.playback_ended_event.is_set()
 
     def interrupted():
+        # A scheduled TV slot boundary must release this wait even when the
+        # playback response has no Silo session_id and track_progress() is
+        # therefore not running to observe tv_transition_event.
+        transition = getattr(playback_player, "tv_transition_event", None)
         return (
             playback_player.playback_error_event.is_set()
+            or (transition is not None and transition.is_set())
             or monitor.abortRequested()
         )
 
