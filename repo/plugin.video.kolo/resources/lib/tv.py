@@ -155,6 +155,10 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
             item.setProperty("Kolo.TV.NextTitle", next_label)
             item.setProperty("Kolo.TV.NextProgramTitle", next_label)
             item.setProperty("Kolo.TV.NextProgramLabel", next_label)
+            try:
+                item.setLabel2("Next: " + next_label)
+            except Exception:
+                pass
             if next_season is not None:
                 item.setProperty("Kolo.TV.NextProgramSeason", str(next_season))
             if next_episode is not None:
@@ -396,6 +400,10 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                 next_label += "  -  " + str(next_episode_title)
             list_item.setProperty("Kolo.TV.NextProgramTitle", next_label)
             list_item.setProperty("Kolo.TV.NextProgramLabel", next_label)
+            try:
+                list_item.setLabel2("Next: " + next_label)
+            except Exception:
+                pass
             if next_series:
                 list_item.setProperty("Kolo.TV.NextProgramSeriesTitle", str(next_series))
             if next_season is not None:
