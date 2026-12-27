@@ -9319,6 +9319,252 @@ def _tv_slot_end_device_epoch(tuned):
     return slot_end - clock_offset
 
 
+
+def _tv_apply_program_metadata(list_item, client, program, summary=None,
+                               detail=None, channel=None, next_program=None,
+                               next_summary=None):
+    """Expose the richest available guide/catalog metadata without making a
+    scheduled programme a Kodi video-library item.
+    """
+    program = program if isinstance(program, dict) else {}
+    summary = summary if isinstance(summary, dict) else {}
+    detail = detail if isinstance(detail, dict) else {}
+    channel = channel if isinstance(channel, dict) else {}
+    next_program = next_program if isinstance(next_program, dict) else {}
+    next_summary = next_summary if isinstance(next_summary, dict) else {}
+
+    # Preserve the full server payload for skins and integrations, including
+    # fields Kodi's native VideoInfoTag has no equivalent for.
+    for prefix, values in (
+        ("Program", program), ("Summary", summary), ("Detail", detail),
+        ("Channel", channel), ("NextProgram", next_program),
+        ("NextSummary", next_summary),
+    ):
+        for key, value in values.items():
+            if value is None or value == "" or value == [] or value == {}:
+                continue
+            try:
+                encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str) if isinstance(value, (dict, list, tuple)) else str(value)
+                list_item.setProperty("Kolo.TV.%s.%s" % (prefix, _metadata_property_name(key)), encoded)
+            except Exception:
+                pass
+
+    list_item.setProperty("SupportsMarkWatched", "false")
+    list_item.setProperty("SupportsMarkUnwatched", "false")
+    list_item.setProperty("SupportsResetResumePoint", "false")
+
+    media_type = str(summary.get("type") or detail.get("type") or "").lower()
+    episode = media_type == "episode" or bool(
+        summary.get("series_title") or program.get("season_number") is not None
+        or program.get("episode_number") is not None
+    )
+    series_title = (
+        summary.get("series_title") or detail.get("series_title")
+        or (program.get("title") if episode else "")
+    )
+    title = (
+        detail.get("title") or summary.get("title")
+        or program.get("subtitle") or program.get("title") or "Live TV"
+    )
+    season = program.get("season_number", summary.get("season_number", detail.get("season_number")))
+    episode_number = program.get("episode_number", summary.get("episode_number", detail.get("episode_number")))
+    if episode and series_title:
+        label = str(series_title)
+        if season is not None and episode_number is not None:
+            try:
+                label += "  S%02dE%02d" % (int(season), int(episode_number))
+            except (TypeError, ValueError):
+                pass
+        if title and title != series_title:
+            label += "  -  " + str(title)
+    else:
+        label = str(title)
+    list_item.setLabel(label)
+
+    tag = list_item.getVideoInfoTag()
+    try:
+        tag.setTitle(str(title))
+        # An empty media type is deliberate: these are ephemeral channel
+        # programme streams, not movies/episodes to be tracked in Kodi's
+        # video library or assigned watched state.
+        tag.setMediaType("")
+    except Exception:
+        pass
+
+    if episode and series_title:
+        try:
+            tag.setTvShowTitle(str(series_title))
+        except Exception:
+            pass
+    for value, setter in ((season, "setSeason"), (episode_number, "setEpisode")):
+        if value is not None:
+            try:
+                getattr(tag, setter)(int(value))
+            except Exception:
+                pass
+
+    overview = (
+        detail.get("overview") or detail.get("description")
+        or summary.get("overview") or program.get("description")
+    )
+    if overview:
+        try:
+            tag.setPlot(str(overview))
+            tag.setPlotOutline(str(overview))
+        except Exception:
+            pass
+    tagline = detail.get("tagline")
+    if tagline:
+        try:
+            tag.setTagLine(str(tagline))
+        except Exception:
+            pass
+
+    year = program.get("year") or summary.get("year") or detail.get("year")
+    try:
+        if int(year or 0) > 0:
+            tag.setYear(int(year))
+    except (TypeError, ValueError):
+        pass
+
+    genres = detail.get("genres") or summary.get("genres") or program.get("categories") or []
+    if isinstance(genres, str):
+        genres = [genres]
+    if genres:
+        try:
+            tag.setGenres([str(value) for value in genres if value])
+        except Exception:
+            pass
+
+    studios = detail.get("studios") or detail.get("networks") or []
+    if isinstance(studios, str):
+        studios = [studios]
+    if studios:
+        try:
+            tag.setStudios([str(value) for value in studios if value])
+        except Exception:
+            pass
+
+    countries = detail.get("countries") or []
+    if isinstance(countries, str):
+        countries = [countries]
+    if countries:
+        try:
+            tag.setCountries([str(value) for value in countries if value])
+        except Exception:
+            pass
+
+    content_rating = detail.get("content_rating") or summary.get("content_rating") or program.get("rating")
+    if content_rating:
+        try:
+            tag.setMpaa(str(content_rating))
+        except Exception:
+            pass
+
+    date_value = detail.get("air_date") or detail.get("release_date") or program.get("start_at")
+    if date_value:
+        try:
+            if episode:
+                tag.setFirstAired(str(date_value)[:10])
+            else:
+                tag.setPremiered(str(date_value)[:10])
+        except Exception:
+            pass
+
+    runtime = summary.get("runtime") or detail.get("runtime")
+    if runtime:
+        try:
+            # Catalog summary runtime is in minutes. Detail runtime is also
+            # catalog minutes; the scheduled slot duration remains authoritative
+            # for the live channel's progress/clock.
+            tag.setDuration(max(1, int(float(runtime) * 60)))
+        except (TypeError, ValueError):
+            pass
+
+    cast = detail.get("cast") or []
+    actors = []
+    for person in cast:
+        if not isinstance(person, dict) or not person.get("name"):
+            continue
+        try:
+            actors.append(xbmc.Actor(
+                str(person.get("name")),
+                str(person.get("character") or ""),
+                int(person.get("order") or 0),
+                client.abs_url(person.get("photo_url") or ""),
+            ))
+        except Exception:
+            continue
+    if actors:
+        try:
+            tag.setCast(actors)
+        except Exception:
+            pass
+
+    credits = program.get("credits") or detail.get("credits") or []
+    for credit in credits:
+        if not isinstance(credit, dict):
+            continue
+        role = str(credit.get("role") or "").lower()
+        name = str(credit.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            if role == "director":
+                tag.setDirectors(list(set(tag.getDirectors() + [name])))
+            elif role in ("writer", "adapter"):
+                tag.setWriters(list(set(tag.getWriters() + [name])))
+        except Exception:
+            pass
+
+    poster = detail.get("poster_url") or summary.get("poster_url")
+    backdrop = detail.get("backdrop_url") or summary.get("backdrop_url")
+    logo = detail.get("logo_url") or summary.get("logo_url")
+    still = (
+        program.get("image_url") or detail.get("still_url")
+        or detail.get("thumb_url")
+    )
+    art = {}
+    for key, value in (
+        ("poster", poster), ("thumb", poster or still),
+        ("icon", poster or still), ("fanart", backdrop),
+        ("landscape", backdrop or still), ("clearlogo", logo),
+    ):
+        if value:
+            art[key] = client.abs_url(value)
+    channel_logo = channel.get("logo_url") or channel.get("logo")
+    if channel_logo:
+        art["KoloChannelLogo"] = client.abs_url(channel_logo)
+    if art:
+        list_item.setArt(art)
+
+    for key, value in (
+        ("ProgramID", program.get("id")),
+        ("MediaItemID", program.get("media_item_id") or summary.get("media_item_id")),
+        ("ProgramKind", program.get("kind")),
+        ("ProgramStart", program.get("start_at")),
+        ("ProgramEnd", program.get("end_at")),
+        ("ProgramLanguage", program.get("language") or detail.get("language")),
+        ("ProgramIsLive", program.get("is_live")),
+        ("ProgramIsNew", program.get("is_new")),
+        ("ProgramIsPremiere", program.get("is_premiere")),
+        ("ProgramImage", program.get("image_url")),
+        ("ChannelName", channel.get("name")),
+        ("ChannelNumber", channel.get("number")),
+        ("ChannelGroup", channel.get("group")),
+    ):
+        if value is not None and value != "":
+            list_item.setProperty("Kolo.TV." + key, str(value).lower() if isinstance(value, bool) else str(value))
+
+    if next_program.get("title"):
+        next_title = next_summary.get("series_title") or next_program.get("title")
+        if next_summary.get("type") == "episode":
+            next_title = "%s - %s" % (next_title, next_summary.get("title") or next_program.get("subtitle") or "")
+        list_item.setProperty("Kolo.TV.NextProgramTitle", str(next_title))
+        if next_program.get("start_at"):
+            list_item.setProperty("Kolo.TV.NextProgramStart", str(next_program["start_at"]))
+
+
 def play_scheduled_tv_channel(client, tuned, channel_id):
     """Play scheduled slots as a continuous TV channel, not library titles."""
     current_tune = _tv_capture_tune_clock(tuned)
@@ -9354,44 +9600,51 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
             raise SiloError("Silo did not provide a scheduled TV playback URL.")
 
         program = current_tune.get("program") or {}
-        title = str(program.get("title") or "Live TV")
         next_program = {}
+        next_summary = {}
+        on_now = {}
         try:
             on_now = silo_tv._body(client.tv_on_now(channel_id, upcoming=1))
             on_now_items = on_now.get("items") or []
             if on_now_items:
                 next_slot = on_now_items[0].get("next") or {}
                 next_program = next_slot.get("program") or {}
+                next_summary = next_slot.get("summary") or {}
                 if str(next_program.get("id") or "") == str(program.get("id") or ""):
                     next_program = {}
+                    next_summary = {}
         except Exception as exc:
-            # Programme guide data is optional; it must never prevent tuning.
             log("Unable to retrieve next scheduled TV programme: %s" % exc, xbmc.LOGDEBUG)
+
+        current_summary = {}
+        if on_now.get("items"):
+            current_summary = (on_now["items"][0].get("now") or {}).get("summary") or {}
+
+        detail = {}
+        media_item_id = current_tune.get("media_item_id") or program.get("media_item_id")
+        if media_item_id:
+            try:
+                detail = client.item_detail(media_item_id, file_id=file_id)
+            except Exception as exc:
+                log("Unable to retrieve scheduled TV programme metadata: %s" % exc, xbmc.LOGDEBUG)
+
         resolved_item = xbmcgui.ListItem(path=info["url"])
-        resolved_item.setProperty("Kolo.TV.ChannelID", channel_id)
-        resolved_item.setProperty("Kolo.TV.ProgramTitle", title)
-        if next_program.get("title"):
-            resolved_item.setProperty("Kolo.TV.NextProgramTitle", str(next_program.get("title")))
         resolved_item.setProperty("OverrideInfotag", "true")
         resolved_item.setProperty("IsPlayable", "true")
+        resolved_item.setProperty("Kolo.TV.ChannelID", channel_id)
+        resolved_item.setProperty("Kolo.TV.ProgramTitle", str(program.get("subtitle") or program.get("title") or "Live TV"))
+        _tv_apply_program_metadata(
+            resolved_item, client, program, current_summary, detail,
+            channel=current_tune.get("channel") or {},
+            next_program=next_program, next_summary=next_summary,
+        )
         tag = resolved_item.getVideoInfoTag()
         try:
-            tag.setTitle(title)
-            tag.setMediaType("video")
             slot_end_epoch = _tv_slot_end_device_epoch(current_tune)
             if slot_end_epoch:
                 remaining = max(0.0, slot_end_epoch - time.time())
                 tag.setDuration(max(1, int(round(join_position + remaining))))
             tag.setResumePoint(0.0, 0.0)
-            plot_lines = []
-            if program.get("overview"):
-                plot_lines.append(str(program.get("overview")))
-            if next_program.get("title"):
-                plot_lines.append("Next: " + str(next_program.get("title")))
-            if plot_lines:
-                tag.setPlot("\\n\\n".join(plot_lines))
-            if program.get("year"):
-                tag.setYear(int(program.get("year")))
         except Exception:
             pass
 
