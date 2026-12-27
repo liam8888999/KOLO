@@ -12655,6 +12655,26 @@ def router(client):
         silo_tv.list_live_tv(client, HANDLE, BASE_URL)
         return
 
+    if action == "tv_bookmarks":
+        silo_tv.list_bookmarks(client, HANDLE, BASE_URL)
+        return
+
+    if action == "tv_bookmark":
+        enabled = str(params.get("value") or "").lower() in ("1", "true", "yes")
+        silo_tv.bookmark_channel(client, params.get("channel_id"), enabled)
+        xbmc.executebuiltin("Container.Refresh")
+        return
+
+    if action == "tv_information":
+        silo_tv.show_channel_information(client, params.get("channel_id"))
+        return
+
+    if action == "tv_playlist":
+        silo_tv._playlist_channel(
+            client, BASE_URL, params.get("channel_id"), params.get("mode")
+        )
+        return
+
     if action == "tv_channels":
         silo_tv.list_channels(
             client, HANDLE, BASE_URL,
