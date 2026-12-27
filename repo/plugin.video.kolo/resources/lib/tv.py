@@ -109,6 +109,14 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
         item.setProperty("Kolo.TV.NowSeason", str(summary["season_number"]))
     if summary.get("episode_number") is not None:
         item.setProperty("Kolo.TV.NowEpisode", str(summary["episode_number"]))
+    current_season = program.get("season_number", summary.get("season_number"))
+    current_episode = program.get("episode_number", summary.get("episode_number"))
+    if current_season is not None:
+        item.setProperty("Kolo.TV.ProgramSeason", str(current_season))
+    if current_episode is not None:
+        item.setProperty("Kolo.TV.ProgramEpisode", str(current_episode))
+    if summary.get("series_title") or program.get("title"):
+        item.setProperty("Kolo.TV.ProgramSeriesTitle", str(summary.get("series_title") or program.get("title")))
     art = {}
     logo = channel.get("logo_url") or channel.get("logo")
     if logo:
@@ -133,9 +141,29 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
         next_summary = next_slot.get("summary") or {}
         next_title = next_summary.get("series_title") or next_summary.get("title") or next_program.get("title")
         if next_title:
-            item.setProperty("Kolo.TV.NextTitle", str(next_title))
+            next_season = next_program.get("season_number", next_summary.get("season_number"))
+            next_episode = next_program.get("episode_number", next_summary.get("episode_number"))
+            next_episode_title = next_summary.get("title") or next_program.get("subtitle") or ""
+            next_label = str(next_title)
+            if next_season is not None and next_episode is not None:
+                try:
+                    next_label += "  S%02dE%02d" % (int(next_season), int(next_episode))
+                except (TypeError, ValueError):
+                    pass
+            if next_episode_title and next_episode_title != next_title:
+                next_label += "  -  " + str(next_episode_title)
+            item.setProperty("Kolo.TV.NextTitle", next_label)
+            item.setProperty("Kolo.TV.NextProgramTitle", next_label)
+            item.setProperty("Kolo.TV.NextProgramLabel", next_label)
+            if next_season is not None:
+                item.setProperty("Kolo.TV.NextProgramSeason", str(next_season))
+            if next_episode is not None:
+                item.setProperty("Kolo.TV.NextProgramEpisode", str(next_episode))
+            if next_episode_title:
+                item.setProperty("Kolo.TV.NextProgramEpisodeTitle", str(next_episode_title))
         if next_program.get("start_at"):
             item.setProperty("Kolo.TV.NextStart", str(next_program["start_at"]))
+            item.setProperty("Kolo.TV.NextProgramStart", str(next_program["start_at"]))
         for field, value in next_summary.items():
             if value is not None and value != "":
                 try:
@@ -276,12 +304,9 @@ def play_live_channel(client, handle, channel_id, tuned=None):
         try:
             tag.setMediaType("")
             tag.setTitle(str(program_detail.get("subtitle") or program_detail.get("title") or program.get("subtitle") or program.get("title") or channel_name))
-            if program_detail.get("subtitle") and program_detail.get("title"):
-                tag.setTvShowTitle(str(program_detail["title"]))
-            if program_detail.get("season_number") is not None:
-                tag.setSeason(int(program_detail["season_number"]))
-            if program_detail.get("episode_number") is not None:
-                tag.setEpisode(int(program_detail["episode_number"]))
+            # Episode identifiers are exposed below as Kolo.TV properties.
+            # Avoid native episode identity on a live stream: Kodi 21 may
+            # otherwise offer watched/unwatched library actions.
             if program_detail.get("description"):
                 tag.setPlot(str(program_detail["description"]))
                 tag.setPlotOutline(str(program_detail["description"]))
@@ -334,6 +359,13 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                     list_item.setProperty("Kolo.TV.ProgramSchedule.%s" % key, encoded)
                 except Exception:
                     pass
+        for key, value in (
+            ("ProgramSeriesTitle", program_detail.get("title") or program.get("title")),
+            ("ProgramSeason", program_detail.get("season_number", program.get("season_number"))),
+            ("ProgramEpisode", program_detail.get("episode_number", program.get("episode_number"))),
+        ):
+            if value is not None and value != "":
+                list_item.setProperty("Kolo.TV." + key, str(value))
         for key, value in program_detail.items():
             if value is not None and value != "":
                 try:
@@ -349,8 +381,29 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                         list_item.setProperty("Kolo.TV.%s.%s" % (prefix, key), encoded)
                     except Exception:
                         pass
-        if next_program.get("title"):
-            list_item.setProperty("Kolo.TV.NextProgramTitle", str(next_summary.get("series_title") or next_summary.get("title") or next_program["title"]))
+        if next_program or next_summary:
+            next_series = next_summary.get("series_title") or next_program.get("title") or next_summary.get("title") or ""
+            next_episode_title = next_summary.get("title") or next_program.get("subtitle") or ""
+            next_season = next_program.get("season_number", next_summary.get("season_number"))
+            next_episode = next_program.get("episode_number", next_summary.get("episode_number"))
+            next_label = str(next_series or "Next programme")
+            if next_season is not None and next_episode is not None:
+                try:
+                    next_label += "  S%02dE%02d" % (int(next_season), int(next_episode))
+                except (TypeError, ValueError):
+                    pass
+            if next_episode_title and next_episode_title != next_series:
+                next_label += "  -  " + str(next_episode_title)
+            list_item.setProperty("Kolo.TV.NextProgramTitle", next_label)
+            list_item.setProperty("Kolo.TV.NextProgramLabel", next_label)
+            if next_series:
+                list_item.setProperty("Kolo.TV.NextProgramSeriesTitle", str(next_series))
+            if next_season is not None:
+                list_item.setProperty("Kolo.TV.NextProgramSeason", str(next_season))
+            if next_episode is not None:
+                list_item.setProperty("Kolo.TV.NextProgramEpisode", str(next_episode))
+            if next_episode_title:
+                list_item.setProperty("Kolo.TV.NextProgramEpisodeTitle", str(next_episode_title))
         if channel.get("logo_url"):
             logo_url = client.abs_url(channel["logo_url"])
             list_item.setArt({"thumb": logo_url, "icon": logo_url, "clearlogo": logo_url})
