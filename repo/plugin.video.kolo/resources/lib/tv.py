@@ -2,6 +2,7 @@
 """Silo Live TV browsing and live-session playback for Kodi."""
 from __future__ import absolute_import
 
+import json
 import time
 import uuid
 
@@ -53,11 +54,48 @@ def _add_channel(handle, base_url, channel, favorites=False):
     if title:
         label += "  -  " + str(title)
     item = xbmcgui.ListItem(label=label)
-    item.setInfo("video", {
-        "title": name,
-        "mediatype": "video",
-        "plot": ("Now: " + str(title)) if title else "",
-    })
+    # A plugin channel is not a Kodi video-library title. Leave its media type
+    # unset so it has no watched/unwatched state or video context actions.
+    item.setProperty("IsPlayable", "true")
+    item.setProperty("SupportsMarkWatched", "false")
+    item.setProperty("SupportsMarkUnwatched", "false")
+    item.setProperty("SupportsResetResumePoint", "false")
+    item.setProperty("Kolo.TV.ChannelID", str(channel_id))
+    item.setProperty("Kolo.TV.ChannelName", name)
+    if number:
+        item.setProperty("Kolo.TV.ChannelNumber", number)
+    if channel.get("mode"):
+        item.setProperty("Kolo.TV.ChannelMode", str(channel.get("mode")))
+    if channel.get("group"):
+        item.setProperty("Kolo.TV.ChannelGroup", str(channel.get("group")))
+    if channel.get("callsign"):
+        item.setProperty("Kolo.TV.ChannelCallsign", str(channel.get("callsign")))
+    if channel.get("content_rating"):
+        item.setProperty("Kolo.TV.ChannelRating", str(channel.get("content_rating")))
+    if title:
+        item.setProperty("Kolo.TV.NowTitle", str(title))
+    summary = now.get("summary") or {}
+    program = now.get("program") or {}
+    for key, value in (("Now", program), ("NowSummary", summary)):
+        for field, field_value in value.items():
+            if field_value is not None and field_value != "":
+                try:
+                    encoded = json.dumps(field_value, ensure_ascii=False, separators=(",", ":"), default=str) if isinstance(field_value, (dict, list)) else str(field_value)
+                    item.setProperty("Kolo.TV.%s.%s" % (key, field), encoded)
+                except Exception:
+                    pass
+    if program.get("start_at"):
+        item.setProperty("Kolo.TV.NowStart", str(program["start_at"]))
+    if program.get("end_at"):
+        item.setProperty("Kolo.TV.NowEnd", str(program["end_at"]))
+    if summary.get("overview"):
+        item.setProperty("Kolo.TV.NowOverview", str(summary["overview"]))
+    if summary.get("series_title"):
+        item.setProperty("Kolo.TV.NowSeriesTitle", str(summary["series_title"]))
+    if summary.get("season_number") is not None:
+        item.setProperty("Kolo.TV.NowSeason", str(summary["season_number"]))
+    if summary.get("episode_number") is not None:
+        item.setProperty("Kolo.TV.NowEpisode", str(summary["episode_number"]))
     art = {}
     logo = channel.get("logo_url") or channel.get("logo")
     if logo:
@@ -65,8 +103,6 @@ def _add_channel(handle, base_url, channel, favorites=False):
         art["icon"] = logo
     if art:
         item.setArt(art)
-    item.setProperty("IsPlayable", "true")
-    item.setProperty("Kolo.TV.ChannelID", str(channel_id))
     xbmcplugin.addDirectoryItem(
         handle,
         _url(base_url, action="tv_play", channel_id=channel_id),
@@ -93,7 +129,7 @@ def list_channels(client, handle, base_url, favorites=False, group=None, cursor=
             item,
             True,
         )
-    xbmcplugin.setContent(handle, "videos")
+    xbmcplugin.setContent(handle, "files")
     xbmcplugin.addSortMethod(handle, xbmcplugin.SORT_METHOD_LABEL)
     xbmcplugin.endOfDirectory(handle)
 
@@ -118,7 +154,7 @@ def list_on_now(client, handle, base_url):
         channel = entry.get("channel") or {}
         channel["now"] = entry.get("now") or {}
         _add_channel(handle, base_url, channel)
-    xbmcplugin.setContent(handle, "videos")
+    xbmcplugin.setContent(handle, "files")
     xbmcplugin.endOfDirectory(handle)
 
 
@@ -167,7 +203,39 @@ def play_live_channel(client, handle, channel_id, tuned=None):
         stream_url = client.abs_url(master_url)
         list_item = xbmcgui.ListItem(path=stream_url)
         list_item.setProperty("IsPlayable", "true")
-        list_item.setInfo("video", {"title": "Live TV"})
+        list_item.setProperty("OverrideInfotag", "true")
+        list_item.setProperty("SupportsMarkWatched", "false")
+        list_item.setProperty("SupportsMarkUnwatched", "false")
+        list_item.setProperty("SupportsResetResumePoint", "false")
+        list_item.setProperty("Kolo.TV.ChannelID", channel_id)
+        list_item.setProperty("Kolo.TV.ChannelName", str(session.get("channel_name") or "Live TV"))
+        program = tuned.get("program") or {}
+        program_detail = {}
+        if program.get("id"):
+            try:
+                program_detail = _body(client.tv_program(program["id"]))
+            except Exception as exc:
+                log("Unable to retrieve live TV programme details: %s" % exc, xbmc.LOGDEBUG)
+        tag = list_item.getVideoInfoTag()
+        try:
+            tag.setMediaType("")
+            tag.setTitle(str(program_detail.get("title") or program.get("title") or "Live TV"))
+            if program_detail.get("description"):
+                tag.setPlot(str(program_detail["description"]))
+            if program_detail.get("language"):
+                tag.setOriginalLanguage(str(program_detail["language"]))
+        except Exception:
+            pass
+        for key, value in program_detail.items():
+            if value is not None and value != "":
+                try:
+                    encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str) if isinstance(value, (dict, list)) else str(value)
+                    list_item.setProperty("Kolo.TV.Program.%s" % key, encoded)
+                except Exception:
+                    pass
+        if program_detail.get("image_url"):
+            image_url = client.abs_url(program_detail["image_url"])
+            list_item.setArt({"thumb": image_url, "icon": image_url, "landscape": image_url})
         xbmcplugin.setResolvedUrl(handle, True, list_item)
 
         monitor = xbmc.Monitor()
