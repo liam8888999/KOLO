@@ -104,8 +104,8 @@ def _add_channel_context_menu(item, base_url, channel):
         (
             "Add to favourites",
             "AddToFavourites(%s,%s)" % (
-                _url(base_url, action="tv_play", channel_id=channel_id),
                 channel_name.replace(",", " "),
+                _url(base_url, action="tv_play", channel_id=channel_id),
             ),
         ),
         (
