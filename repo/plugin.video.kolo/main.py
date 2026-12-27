@@ -9445,9 +9445,25 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
             if slot_timer:
                 slot_timer.cancel()
 
+        # A natural end before the slot boundary is not a new programme.
+        # Keep the channel session in its between-program state until the
+        # scheduled boundary instead of immediately tuning and replaying the
+        # same item from its final seconds.
+        if playback_player.playback_ended_event.is_set() and not slot_ended.is_set():
+            slot_end_epoch = _tv_slot_end_device_epoch(current_tune)
+            if slot_end_epoch:
+                wait_until = slot_end_epoch + 0.4
+                log("Scheduled TV item ended before its slot; waiting for the next programme boundary.", xbmc.LOGINFO)
+                monitor = xbmc.Monitor()
+                while time.time() < wait_until and not monitor.abortRequested():
+                    xbmc.sleep(250)
+                if monitor.abortRequested():
+                    return
+            slot_ended.set()
+
         # A natural end or the scheduled slot boundary means the channel
         # continues. An explicit user Stop exits back to Kodi.
-        if not slot_ended.is_set() and not playback_player.playback_ended_event.is_set():
+        if not slot_ended.is_set():
             return
 
         monitor = xbmc.Monitor()
