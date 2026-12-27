@@ -276,6 +276,12 @@ def play_live_channel(client, handle, channel_id, tuned=None):
         try:
             tag.setMediaType("")
             tag.setTitle(str(program_detail.get("subtitle") or program_detail.get("title") or program.get("subtitle") or program.get("title") or channel_name))
+            if program_detail.get("subtitle") and program_detail.get("title"):
+                tag.setTvShowTitle(str(program_detail["title"]))
+            if program_detail.get("season_number") is not None:
+                tag.setSeason(int(program_detail["season_number"]))
+            if program_detail.get("episode_number") is not None:
+                tag.setEpisode(int(program_detail["episode_number"]))
             if program_detail.get("description"):
                 tag.setPlot(str(program_detail["description"]))
                 tag.setPlotOutline(str(program_detail["description"]))
