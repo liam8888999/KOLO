@@ -9350,7 +9350,23 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
 
         program = current_tune.get("program") or {}
         title = str(program.get("title") or "Live TV")
+        next_program = {}
+        try:
+            on_now = silo_tv._body(client.tv_on_now(channel_id, upcoming=1))
+            on_now_items = on_now.get("items") or []
+            if on_now_items:
+                next_slot = on_now_items[0].get("next") or {}
+                next_program = next_slot.get("program") or {}
+                if str(next_program.get("id") or "") == str(program.get("id") or ""):
+                    next_program = {}
+        except Exception as exc:
+            # Programme guide data is optional; it must never prevent tuning.
+            log("Unable to retrieve next scheduled TV programme: %s" % exc, xbmc.LOGDEBUG)
         resolved_item = xbmcgui.ListItem(path=info["url"])
+        resolved_item.setProperty("Kolo.TV.ChannelID", channel_id)
+        resolved_item.setProperty("Kolo.TV.ProgramTitle", title)
+        if next_program.get("title"):
+            resolved_item.setProperty("Kolo.TV.NextProgramTitle", str(next_program.get("title")))
         resolved_item.setProperty("OverrideInfotag", "true")
         resolved_item.setProperty("IsPlayable", "true")
         tag = resolved_item.getVideoInfoTag()
@@ -9362,8 +9378,13 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
                 remaining = max(0.0, slot_end_epoch - time.time())
                 tag.setDuration(max(1, int(round(join_position + remaining))))
             tag.setResumePoint(0.0, 0.0)
+            plot_lines = []
             if program.get("overview"):
-                tag.setPlot(str(program.get("overview")))
+                plot_lines.append(str(program.get("overview")))
+            if next_program.get("title"):
+                plot_lines.append("Next: " + str(next_program.get("title")))
+            if plot_lines:
+                tag.setPlot("\\n\\n".join(plot_lines))
             if program.get("year"):
                 tag.setYear(int(program.get("year")))
         except Exception:
@@ -9392,7 +9413,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         slot_ended = threading.Event()
         slot_timer = None
         if slot_end_epoch:
-            delay = max(0.0, slot_end_epoch - time.time())
+            # Match the official client: allow a small server-clock boundary\n            # slack before asking for the next slot.\n            delay = max(0.0, slot_end_epoch + 0.4 - time.time())
             def stop_at_slot_end():
                 # Do not call Player.stop() here: it closes Kodi's video
                 # window and is the visible gap between scheduled programmes.
