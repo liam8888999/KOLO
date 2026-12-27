@@ -518,6 +518,15 @@ def play_live_channel(client, handle, channel_id, tuned=None):
             raise SiloError("Silo did not provide a live stream URL.")
         stream_url = client.abs_url(master_url)
         list_item = xbmcgui.ListItem(path=stream_url)
+
+        # Silo's live-session master_url is an HLS manifest. Tell Kodi the
+        # manifest type up front and skip its HTTP HEAD content probe. Do not
+        # select inputstream.adaptive: Kodi's built-in FFmpeg HLS demuxer
+        # remains responsible for opening this stream.
+        list_item.setMimeType("application/vnd.apple.mpegurl")
+        list_item.setContentLookup(False)
+        list_item.setProperty("Kolo.TV.IsLive", "true")
+        list_item.setProperty("Kolo.TV.StreamType", "hls")
         list_item.setProperty("IsPlayable", "true")
         list_item.setProperty("OverrideInfotag", "true")
         list_item.setProperty("SupportsMarkWatched", "false")
