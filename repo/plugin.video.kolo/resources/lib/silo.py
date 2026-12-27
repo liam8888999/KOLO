@@ -2468,6 +2468,15 @@ class SiloClient:
             params["upcoming"] = max(1, min(10, int(upcoming)))
         return self._json("GET", "/api/v2/tv/on-now", params=params) or {}
 
+    def tv_program(self, program_id):
+        """Return the full guide-program document for a live TV program."""
+        if not program_id:
+            return {}
+        return self._json(
+            "GET",
+            "/api/v2/tv/programs/%s" % quote(str(program_id), safe=""),
+        ) or {}
+
     def tv_start_session(self, channel_id, player_instance_id, attempt_id,
                          max_timeshift_window_seconds=300):
         body = {
