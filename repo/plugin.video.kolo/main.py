@@ -9617,8 +9617,11 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
             log("Unable to retrieve next scheduled TV programme: %s" % exc, xbmc.LOGDEBUG)
 
         current_summary = {}
+        channel_info = {}
         if on_now.get("items"):
-            current_summary = (on_now["items"][0].get("now") or {}).get("summary") or {}
+            on_now_item = on_now["items"][0]
+            current_summary = (on_now_item.get("now") or {}).get("summary") or {}
+            channel_info = on_now_item.get("channel") or {}
 
         detail = {}
         media_item_id = current_tune.get("media_item_id") or program.get("media_item_id")
@@ -9635,7 +9638,7 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         resolved_item.setProperty("Kolo.TV.ProgramTitle", str(program.get("subtitle") or program.get("title") or "Live TV"))
         _tv_apply_program_metadata(
             resolved_item, client, program, current_summary, detail,
-            channel=current_tune.get("channel") or {},
+            channel=channel_info or current_tune.get("channel") or {},
             next_program=next_program, next_summary=next_summary,
         )
         tag = resolved_item.getVideoInfoTag()
