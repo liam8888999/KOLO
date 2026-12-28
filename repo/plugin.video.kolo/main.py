@@ -417,10 +417,12 @@ class _KoloPlaybackPlayer(xbmc.Player):
             pass
 
     def onPlayBackSpeedChanged(self, speed):
-        if self.tv_live_position is None or speed == 1 or self.tv_taken_over():
+        # Rewinding is allowed; fast-forward would run past the live position.
+        if self.tv_live_position is None or speed <= 1 or self.tv_taken_over():
             return
         try:
-            self.setSpeed(1)
+            # xbmc.Player has no setSpeed(), so this has to go through JSON-RPC.
+            silo_tv._json_rpc("Player.SetSpeed", {"playerid": 1, "speed": 1})
         except Exception:
             pass
 

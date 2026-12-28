@@ -194,7 +194,7 @@ def _add_channel_context_menu(client, item, base_url, channel):
             ),
         ),
     ]
-    item.setContextMenuItems(commands)
+    item.addContextMenuItems(commands)
 
 
 def bookmark_channel(client, channel_id, enabled):
