@@ -360,6 +360,35 @@ def list_live_tv(client, handle, base_url):
     list_channels(client, handle, base_url)
 
 
+def _description(now_line, overview=None, next_line=None):
+    """Text for Kodi's description panel: what is on now, then what is next."""
+    parts = [str(now_line or "No programme information")]
+    if overview:
+        parts.append(str(overview))
+    if next_line:
+        parts.append("Next: " + str(next_line))
+    return "\n\n".join(parts)
+
+
+def _programme_line(program, summary):
+    """'Series  S01E02  -  Episode', or just the title; empty if unknown."""
+    title = summary.get("series_title") or summary.get("title") or program.get("title")
+    if not title:
+        return ""
+    line = str(title)
+    season = summary.get("season_number", program.get("season_number"))
+    episode = summary.get("episode_number", program.get("episode_number"))
+    if season is not None and episode is not None:
+        try:
+            line += "  S%02dE%02d" % (int(season), int(episode))
+        except (TypeError, ValueError):
+            pass
+    subtitle = summary.get("title") or program.get("subtitle")
+    if subtitle and str(subtitle) != str(title):
+        line += "  -  " + str(subtitle)
+    return line
+
+
 def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=None):
     channel_id = channel.get("id")
     if not channel_id:
@@ -494,6 +523,18 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
                     item.setProperty("Kolo.TV.NextSummary.%s" % field, encoded)
                 except Exception:
                     pass
+    next_slot = next_slot or {}
+    tag = item.getVideoInfoTag()
+    tag.setPlot(_description(
+        _programme_line(program, summary),
+        summary.get("overview") or program.get("description"),
+        _programme_line(next_slot.get("program") or {}, next_slot.get("summary") or {}),
+    ))
+    # Kodi saves a bookmark against the channel URL and offers to resume it.
+    # It leaves items alone that already have a resume point, and one at zero
+    # is never offered. Set this on listed channels only: on the resolved
+    # stream any resume point makes Kodi force a resume.
+    tag.setResumePoint(0.0, 1.0)
     _add_channel_context_menu(client, item, base_url, channel)
     xbmcplugin.addDirectoryItem(
         handle,
@@ -645,9 +686,17 @@ def play_live_channel(client, handle, channel_id, tuned=None, on_resolved=None):
             # Episode identifiers are exposed below as Kolo.TV properties.
             # Avoid native episode identity on a live stream: Kodi 21 may
             # otherwise offer watched/unwatched library actions.
-            if program_detail.get("description"):
-                tag.setPlot(str(program_detail["description"]))
-                tag.setPlotOutline(str(program_detail["description"]))
+            now_slot = on_now_item.get("now") or {}
+            now_line = _programme_line(
+                now_slot.get("program") or program, now_slot.get("summary") or {}
+            )
+            tag.setPlot(_description(
+                now_line,
+                program_detail.get("description"),
+                _programme_line(next_program, next_summary),
+            ))
+            if now_line:
+                tag.setPlotOutline(now_line)
             if program_detail.get("categories"):
                 tag.setGenres([str(value) for value in program_detail["categories"] if value])
             if program_detail.get("rating"):

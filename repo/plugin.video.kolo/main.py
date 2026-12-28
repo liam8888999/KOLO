@@ -9448,12 +9448,11 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
         detail.get("overview") or detail.get("description")
         or summary.get("overview") or program.get("description")
     )
-    if overview:
-        try:
-            tag.setPlot(str(overview))
-            tag.setPlotOutline(str(overview))
-        except Exception:
-            pass
+    try:
+        tag.setPlot(silo_tv._description(label, overview))
+        tag.setPlotOutline(label)
+    except Exception:
+        pass
     tagline = detail.get("tagline")
     if tagline:
         try:
