@@ -159,7 +159,7 @@ def _add_channel_context_menu(client, item, base_url, channel):
     is_bookmarked = channel_id in _load_bookmarks(client)
     commands = [
         (
-            "Remove from Bookmarks" if is_bookmarked else "Add to Bookmarks",
+            "Remove from TV Favourites" if is_bookmarked else "Add to TV Favourites",
             "RunPlugin(%s)" % _url(
                 base_url, action="tv_bookmark", channel_id=channel_id,
                 value="0" if is_bookmarked else "1"
@@ -216,10 +216,10 @@ def bookmark_channel(client, channel_id, enabled):
             "number": channel.get("number"),
             "logo_url": channel.get("logo_url") or channel.get("logo"),
         }
-        message = "Added to TV Bookmarks"
+        message = "Added to TV Favourites"
     else:
         bookmarks.pop(channel_id, None)
-        message = "Removed from TV Bookmarks"
+        message = "Removed from TV Favourites"
     _save_bookmarks(client, bookmarks)
     xbmcgui.Dialog().notification("Kolo", message)
 
@@ -227,7 +227,7 @@ def bookmark_channel(client, channel_id, enabled):
 def list_bookmarks(client, handle, base_url):
     bookmarks = _load_bookmarks(client)
     if not bookmarks:
-        xbmcgui.Dialog().notification("Kolo", "You have no bookmarked TV channels.")
+        xbmcgui.Dialog().notification("Kolo", "You have no favourite TV channels.")
         xbmcplugin.endOfDirectory(handle)
         return
     channels = {
@@ -352,7 +352,7 @@ def list_live_tv(client, handle, base_url):
         xbmcplugin.endOfDirectory(handle, succeeded=False)
         return
 
-    bookmarks_item = xbmcgui.ListItem(label="TV Bookmarks")
+    bookmarks_item = xbmcgui.ListItem(label="TV Favourites")
     bookmarks_item.setArt({"icon": "DefaultFavourites.png"})
     xbmcplugin.addDirectoryItem(
         handle, _url(base_url, action="tv_bookmarks"), bookmarks_item, True
@@ -400,21 +400,6 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
     program = now.get("program") or {}
     summary = now.get("summary") or {}
     title = summary.get("series_title") or summary.get("title") or program.get("title")
-    subtitle = summary.get("title") or program.get("subtitle")
-    if title:
-        label += "  -  " + str(title)
-        if summary.get("type") == "episode" or program.get("episode_number") is not None:
-            season = summary.get("season_number", program.get("season_number"))
-            episode = summary.get("episode_number", program.get("episode_number"))
-            if season is not None and episode is not None:
-                try:
-                    label += "  S%02dE%02d" % (int(season), int(episode))
-                except (TypeError, ValueError):
-                    pass
-            if subtitle and str(subtitle) != str(title):
-                label += "  -  " + str(subtitle)
-        elif subtitle and str(subtitle) != str(title):
-            label += "  -  " + str(subtitle)
     item = xbmcgui.ListItem(label=label)
     # A plugin channel is not a Kodi video-library title. Leave its media type
     # unset so it has no watched/unwatched state or video context actions.
@@ -503,10 +488,6 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
             item.setProperty("Kolo.TV.NextTitle", next_label)
             item.setProperty("Kolo.TV.NextProgramTitle", next_label)
             item.setProperty("Kolo.TV.NextProgramLabel", next_label)
-            try:
-                item.setLabel2("Next: " + next_label)
-            except Exception:
-                pass
             if next_season is not None:
                 item.setProperty("Kolo.TV.NextProgramSeason", str(next_season))
             if next_episode is not None:
@@ -535,6 +516,8 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
     # is never offered. Set this on listed channels only: on the resolved
     # stream any resume point makes Kodi force a resume.
     tag.setResumePoint(0.0, 1.0)
+    # Likewise, a supplied play count wins over Kodi's stored watched state.
+    tag.setPlaycount(0)
     _add_channel_context_menu(client, item, base_url, channel)
     xbmcplugin.addDirectoryItem(
         handle,
