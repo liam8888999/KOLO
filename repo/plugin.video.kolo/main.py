@@ -361,13 +361,31 @@ class _KoloPlaybackPlayer(xbmc.Player):
         # the next programme replaces the current item in-place.
         self.tv_transition_event = threading.Event()
         self.tv_seek_guard_until = 0.0
+        # Streams this TV invocation has put on the player. Used to notice
+        # when the viewer has switched to something else.
+        self.tv_ownership = silo_tv.StreamOwnership()
+
+    def play(self, *args, **kwargs):
+        # Quality switches and replans call play() with a new URL; those are
+        # still our playback.
+        self.tv_ownership.add(args[0] if args else kwargs.get("item"))
+        return xbmc.Player.play(self, *args, **kwargs)
+
+    def tv_taken_over(self):
+        """True when a scheduled TV player is now showing someone else's item."""
+        if self.tv_live_position is None:
+            return False
+        return self.tv_ownership.taken_over(self)
 
     def onPlayBackSeek(self, time_value, seek_offset):
         live_position = self.tv_live_position
         if not callable(live_position) or time.time() < self.tv_seek_guard_until:
             return
+        if self.tv_taken_over():
+            return
         try:
-            target = max(0.0, float(time_value))
+            # Kodi reports the seek target in milliseconds.
+            target = max(0.0, float(time_value) / 1000.0)
             live = max(0.0, float(live_position()))
         except Exception:
             return
@@ -387,15 +405,19 @@ class _KoloPlaybackPlayer(xbmc.Player):
         live_position = self.tv_live_position
         if not callable(live_position) or time.time() < self.tv_seek_guard_until:
             return
+        if self.tv_taken_over():
+            return
         try:
+            xbmc.sleep(250)
             live = max(0.0, float(live_position()))
-            self.tv_seek_guard_until = time.time() + 1.0
-            self.seekTime(max(0.0, live - 0.25))
+            if float(self.getTime()) > live + 0.75:
+                self.tv_seek_guard_until = time.time() + 1.0
+                self.seekTime(max(0.0, live - 0.25))
         except Exception:
             pass
 
     def onPlayBackSpeedChanged(self, speed):
-        if self.tv_live_position is None or speed == 1:
+        if self.tv_live_position is None or speed == 1 or self.tv_taken_over():
             return
         try:
             self.setSpeed(1)
@@ -462,6 +484,8 @@ def _wait_for_natural_playback_end(playback_player, startup_timeout=30.0,
             playback_player.playback_error_event.is_set()
             or (transition is not None and transition.is_set())
             or monitor.abortRequested()
+            or (hasattr(playback_player, "tv_taken_over")
+                and playback_player.tv_taken_over())
         )
 
     if natural_end():
@@ -5181,7 +5205,7 @@ def _watch_party_monitor(
 
             target = authoritative_position()
             try:
-                local_seek = max(0.0, float(time_value))
+                local_seek = max(0.0, float(time_value) / 1000.0)
             except (TypeError, ValueError):
                 local_seek = target
 
@@ -5935,6 +5959,13 @@ def _wait_for_watch_party_player(player, timeout=20.0):
         return False
 
 
+def player_paused(player):
+    try:
+        return int(player.getPlaySpeed()) == 0
+    except Exception:
+        return bool(xbmc.getCondVisibility("Player.Paused"))
+
+
 def _kodi_set_watch_party_play_state(player, should_play):
     """Set the current Kodi video player's play state explicitly."""
     if not player.isPlaying():
@@ -6591,7 +6622,7 @@ def list_root(client, page=None):
         if (
             tv_caps.get("state") == "available"
             and tv_caps.get("allowed")
-            and "live" in (tv_caps.get("supported_modes") or [])
+            and set(tv_caps.get("supported_modes") or []) & {"scheduled", "live"}
         ):
             live_tv_item = xbmcgui.ListItem(label="Live TV")
             live_tv_item.setArt({"icon": "DefaultTVShows.png"})
@@ -9270,7 +9301,15 @@ def _tv_timestamp(value):
     if not value:
         return None
     try:
-        parsed = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        text = str(value).replace("Z", "+00:00")
+        # Python < 3.11 only accepts 3 or 6 fractional digits.
+        text = re.sub(
+            r"\.(\d+)",
+            lambda match: "." + match.group(1)[:6].ljust(6, "0"),
+            text,
+            count=1,
+        )
+        parsed = datetime.datetime.fromisoformat(text)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=datetime.timezone.utc)
         return parsed.timestamp()
@@ -9663,7 +9702,7 @@ def _tv_apply_program_metadata(list_item, client, program, summary=None,
             list_item.setProperty("Kolo.TV.NextProgramStart", str(next_program["start_at"]))
 
 
-def play_scheduled_tv_channel(client, tuned, channel_id):
+def play_scheduled_tv_channel(client, tuned, channel_id, on_resolved=None):
     """Play scheduled slots as a continuous TV channel, not library titles."""
     current_tune = _tv_capture_tune_clock(tuned)
     channel_id = str(channel_id or "").strip()
@@ -9771,7 +9810,10 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
         playback_player.playback_error_event.clear()
 
         if first_item:
+            playback_player.tv_ownership.add(info["url"])
             xbmcplugin.setResolvedUrl(HANDLE, True, resolved_item)
+            if on_resolved:
+                on_resolved()
             first_item = False
         else:
             # Continue the existing Kodi player instead of resolving the
@@ -9818,6 +9860,9 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
             if slot_timer:
                 slot_timer.cancel()
 
+        if playback_player.tv_taken_over():
+            return
+
         # A natural end before the slot boundary is not a new programme.
         # Keep the channel session in its between-program state until the
         # scheduled boundary instead of immediately tuning and replaying the
@@ -9829,6 +9874,8 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
                 log("Scheduled TV item ended before its slot; waiting for the next programme boundary.", xbmc.LOGINFO)
                 monitor = xbmc.Monitor()
                 while time.time() < wait_until and not monitor.abortRequested():
+                    if playback_player.tv_taken_over():
+                        return
                     xbmc.sleep(250)
                 if monitor.abortRequested():
                     return
@@ -9840,20 +9887,33 @@ def play_scheduled_tv_channel(client, tuned, channel_id):
             return
 
         monitor = xbmc.Monitor()
+        previous_slot_end = current_tune.get("slot_end_at")
+        backoff = 2
+        playback_player.playback_stopped_event.clear()
         while not monitor.abortRequested():
             current_tune = _tv_capture_tune_clock(
                 silo_tv._body(client.tv_tune(channel_id))
             )
-            if current_tune.get("status") == "on_air":
-                break
-            if current_tune.get("status") != "unavailable":
+            status = current_tune.get("status")
+            if status == "on_air":
+                if not previous_slot_end or current_tune.get("slot_end_at") != previous_slot_end:
+                    break
+                # The server has not rolled over yet. Do not spin on it.
+                wait_seconds = backoff
+                backoff = min(30, backoff * 2)
+            elif status == "unavailable":
+                wait_seconds = max(1, int(current_tune.get("retry_after_seconds") or 30))
+            else:
                 return
-            wait_seconds = max(1, int(current_tune.get("retry_after_seconds") or 30))
             for _ in range(wait_seconds * 2):
-                if monitor.abortRequested():
+                if monitor.abortRequested() or playback_player.tv_taken_over():
+                    return
+                # An explicit Stop while waiting leaves the channel.
+                if (playback_player.playback_stopped_event.is_set()
+                        and not playback_player.playback_error_event.is_set()):
                     return
                 xbmc.sleep(500)
-        if monitor.abortRequested():
+        if monitor.abortRequested() or playback_player.tv_taken_over():
             return
 
     if current_tune.get("status") == "unavailable":
@@ -11298,6 +11358,9 @@ def track_progress(
         if tv_transition_event is not None and tv_transition_event.is_set():
             log("Scheduled TV slot ended; handing the running player to the next programme.", xbmc.LOGINFO)
             break
+        if hasattr(player, "tv_taken_over") and player.tv_taken_over():
+            log("Kodi switched to other media; closing the scheduled TV session.", xbmc.LOGINFO)
+            break
 
         now = time.time()
 
@@ -12353,7 +12416,9 @@ def track_progress(
             xbmc.sleep(100)
 
     try:
-        if player.isPlaying():
+        if player.isPlaying() and not (
+            hasattr(player, "tv_taken_over") and player.tv_taken_over()
+        ):
             last_position = max(
                 0.0,
                 float(player.getTime()),
@@ -12455,6 +12520,24 @@ def kodi_requested_resume():
         value = value.split(":", 1)[1]
 
     return value == "true"
+
+
+def _play_tv_channel(client, channel_id, on_resolved):
+    tuned = silo_tv._body(client.tv_tune(channel_id))
+    if tuned.get("status") == "on_air":
+        play_scheduled_tv_channel(client, tuned, channel_id, on_resolved=on_resolved)
+    elif tuned.get("status") == "session_required":
+        silo_tv.play_live_channel(
+            client, HANDLE, channel_id, tuned=tuned, on_resolved=on_resolved
+        )
+    elif tuned.get("status") == "unavailable":
+        wait_seconds = max(1, int(tuned.get("retry_after_seconds") or 30))
+        raise SiloError(
+            "Nothing is on this channel right now. Try again in about %d seconds."
+            % wait_seconds
+        )
+    else:
+        raise SiloError("Silo returned an unsupported TV tune response.")
 
 
 def router(client):
@@ -12705,20 +12788,15 @@ def router(client):
         return
 
     if action == "tv_play":
-        channel_id = params.get("channel_id")
-        tuned = silo_tv._body(client.tv_tune(channel_id))
-        if tuned.get("status") == "on_air":
-            play_scheduled_tv_channel(client, tuned, channel_id)
-        elif tuned.get("status") == "session_required":
-            silo_tv.play_live_channel(client, HANDLE, channel_id, tuned=tuned)
-        elif tuned.get("status") == "unavailable":
-            wait_seconds = max(1, int(tuned.get("retry_after_seconds") or 30))
-            raise SiloError(
-                "Nothing is on this channel right now. Try again in about %d seconds."
-                % wait_seconds
+        resolved = []
+        try:
+            _play_tv_channel(
+                client, params.get("channel_id"), lambda: resolved.append(True)
             )
-        else:
-            raise SiloError("Silo returned an unsupported TV tune response.")
+        finally:
+            # Never leave Kodi waiting on an item that could not be started.
+            if not resolved:
+                xbmcplugin.setResolvedUrl(HANDLE, False, xbmcgui.ListItem())
         return
 
     if action == "collections":

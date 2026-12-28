@@ -27,13 +27,50 @@ def _url(base_url, **params):
     return base_url + "?" + urlencode(params)
 
 
+class StreamOwnership(object):
+    """Remember which stream URLs belong to one TV invocation."""
+
+    def __init__(self):
+        self._urls = set()
+        self._seen = False
+
+    @staticmethod
+    def _key(url):
+        return str(url or "").split("|", 1)[0].split("?", 1)[0].strip().rstrip("/")
+
+    def add(self, url):
+        key = self._key(url)
+        if key:
+            self._urls.add(key)
+
+    def taken_over(self, player):
+        """True once our stream has played and Kodi is now playing another."""
+        try:
+            if not player.isPlaying():
+                return False
+            current = self._key(player.getPlayingFile())
+        except Exception:
+            return False
+        if not current:
+            return False
+        if current in self._urls:
+            self._seen = True
+            return False
+        # Until Kodi has reported one of our URLs, assume it is still ours.
+        return self._seen
+
+
 def _bookmark_path():
     return xbmcvfs.translatePath(
         "special://profile/addon_data/plugin.video.kolo/tv_bookmarks.json"
     )
 
 
-def _load_bookmarks():
+def _bookmark_scope(client):
+    return "%s|%s" % (client.base, client.cfg.get("profile_id") or "")
+
+
+def _read_bookmark_file():
     try:
         with open(_bookmark_path(), "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -42,13 +79,63 @@ def _load_bookmarks():
         return {}
 
 
-def _save_bookmarks(bookmarks):
+def _load_bookmarks(client):
+    data = _read_bookmark_file()
+    scopes = data.get("scopes")
+    if isinstance(scopes, dict):
+        return dict(scopes.get(_bookmark_scope(client)) or {})
+    # Older flat file: treat it as belonging to the current profile.
+    return data
+
+
+def _save_bookmarks(client, bookmarks):
     path = _bookmark_path()
     directory = os.path.dirname(path)
     if directory and not xbmcvfs.exists(directory):
         xbmcvfs.mkdirs(directory)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(bookmarks, handle, ensure_ascii=False, indent=2)
+    scopes = _read_bookmark_file().get("scopes")
+    scopes = scopes if isinstance(scopes, dict) else {}
+    scopes[_bookmark_scope(client)] = bookmarks
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump({"scopes": scopes}, handle, ensure_ascii=False, indent=2)
+    os.replace(temporary, path)
+
+
+def _all_channels(client):
+    """Return every channel, following the server's pagination."""
+    channels, cursor, seen = [], None, set()
+    while True:
+        data = _body(client.tv_channels(cursor=cursor))
+        channels.extend(data.get("items") or [])
+        page = data.get("page") or {}
+        cursor = page.get("next_cursor") if page.get("has_more") else None
+        if not cursor or cursor in seen:
+            return channels
+        seen.add(cursor)
+
+
+def _on_now_by_channel(client):
+    """Current and next programme for each channel; empty if unavailable."""
+    entries, cursor, seen = {}, None, set()
+    try:
+        while True:
+            params = {"limit": 50, "upcoming": 1}
+            if cursor:
+                params["cursor"] = cursor
+            data = _body(client._json("GET", "/api/v2/tv/on-now", params=params) or {})
+            for entry in data.get("items") or []:
+                channel_id = (entry.get("channel") or {}).get("id")
+                if channel_id is not None:
+                    entries[str(channel_id)] = entry
+            page = data.get("page") or {}
+            cursor = page.get("next_cursor") if page.get("has_more") else None
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+    except Exception as exc:
+        log("Unable to retrieve the TV guide: %s" % exc, xbmc.LOGDEBUG)
+    return entries
 
 
 def _json_rpc(method, params):
@@ -65,12 +152,11 @@ def _json_rpc(method, params):
     return response.get("result")
 
 
-def _add_channel_context_menu(item, base_url, channel):
+def _add_channel_context_menu(client, item, base_url, channel):
     channel_id = str(channel.get("id") or "")
     if not channel_id:
         return
-    is_bookmarked = channel_id in _load_bookmarks()
-    channel_name = str(channel.get("name") or "Live TV")
+    is_bookmarked = channel_id in _load_bookmarks(client)
     commands = [
         (
             "Remove from Bookmarks" if is_bookmarked else "Add to Bookmarks",
@@ -102,13 +188,6 @@ def _add_channel_context_menu(item, base_url, channel):
             ),
         ),
         (
-            "Add to favourites",
-            "AddToFavourites(%s,%s)" % (
-                channel_name.replace(",", " "),
-                "PlayMedia(%s)" % _url(base_url, action="tv_play", channel_id=channel_id),
-            ),
-        ),
-        (
             "Play from here",
             "RunPlugin(%s)" % _url(
                 base_url, action="tv_playlist", channel_id=channel_id, mode="from_here"
@@ -122,11 +201,10 @@ def bookmark_channel(client, channel_id, enabled):
     channel_id = str(channel_id or "").strip()
     if not channel_id:
         raise SiloError("No TV channel was selected.")
-    bookmarks = _load_bookmarks()
+    bookmarks = _load_bookmarks(client)
     if enabled:
-        data = _body(client.tv_channels())
         channel = next(
-            (entry for entry in (data.get("items") or [])
+            (entry for entry in _all_channels(client)
              if str(entry.get("id") or "") == channel_id),
             None,
         )
@@ -142,20 +220,19 @@ def bookmark_channel(client, channel_id, enabled):
     else:
         bookmarks.pop(channel_id, None)
         message = "Removed from TV Bookmarks"
-    _save_bookmarks(bookmarks)
+    _save_bookmarks(client, bookmarks)
     xbmcgui.Dialog().notification("Kolo", message)
 
 
 def list_bookmarks(client, handle, base_url):
-    bookmarks = _load_bookmarks()
+    bookmarks = _load_bookmarks(client)
     if not bookmarks:
         xbmcgui.Dialog().notification("Kolo", "You have no bookmarked TV channels.")
         xbmcplugin.endOfDirectory(handle)
         return
-    data = _body(client.tv_channels())
     channels = {
         str(entry.get("id")): entry
-        for entry in (data.get("items") or [])
+        for entry in _all_channels(client)
         if entry.get("id") is not None
     }
     for channel_id, saved in bookmarks.items():
@@ -212,7 +289,7 @@ def show_channel_information(client, channel_id):
     if next_program.get("start_at"):
         lines.append("Starts: %s" % next_program["start_at"])
     xbmcgui.Dialog().textviewer(
-        "Channel information", "\\n".join(line for line in lines if line is not None)
+        "Channel information", "\n".join(line for line in lines if line is not None)
     )
 
 
@@ -220,8 +297,7 @@ def _playlist_channel(client, base_url, channel_id, mode):
     mode = str(mode or "queue").lower()
     url = _url(base_url, action="tv_play", channel_id=channel_id)
     if mode == "from_here":
-        data = _body(client.tv_channels())
-        channels = data.get("items") or []
+        channels = _all_channels(client)
         ids = [str(entry.get("id")) for entry in channels if entry.get("id") is not None]
         if str(channel_id) not in ids:
             raise SiloError("The selected channel is not in the current channel list.")
@@ -418,7 +494,7 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
                     item.setProperty("Kolo.TV.NextSummary.%s" % field, encoded)
                 except Exception:
                     pass
-    _add_channel_context_menu(item, base_url, channel)
+    _add_channel_context_menu(client, item, base_url, channel)
     xbmcplugin.addDirectoryItem(
         handle,
         _url(base_url, action="tv_play", channel_id=channel_id),
@@ -432,8 +508,13 @@ def list_channels(client, handle, base_url, favorites=False, group=None, cursor=
         cursor=cursor, favorites_only=favorites, group=group
     ))
     items = data.get("items") or []
+    guide = _on_now_by_channel(client) if items else {}
     for channel in items:
-        _add_channel(client, handle, base_url, channel, favorites)
+        entry = guide.get(str(channel.get("id"))) or {}
+        if not channel.get("now") and entry.get("now"):
+            channel = dict(channel, now=entry["now"])
+        _add_channel(client, handle, base_url, channel, favorites,
+                     next_slot=entry.get("next"))
     page = data.get("page") or {}
     next_cursor = page.get("next_cursor") if page.get("has_more") else None
     if next_cursor:
@@ -446,7 +527,7 @@ def list_channels(client, handle, base_url, favorites=False, group=None, cursor=
             True,
         )
     xbmcplugin.setContent(handle, "files")
-    xbmcplugin.addSortMethod(handle, xbmcplugin.SORT_METHOD_LABEL)
+    xbmcplugin.addSortMethod(handle, xbmcplugin.SORT_METHOD_UNSORTED)
     xbmcplugin.endOfDirectory(handle)
 
 
@@ -474,7 +555,7 @@ def list_on_now(client, handle, base_url):
     xbmcplugin.endOfDirectory(handle)
 
 
-def play_live_channel(client, handle, channel_id, tuned=None):
+def play_live_channel(client, handle, channel_id, tuned=None, on_resolved=None):
     channel_id = str(channel_id or "").strip()
     if not channel_id:
         raise SiloError("No TV channel was selected.")
@@ -672,6 +753,11 @@ def play_live_channel(client, handle, channel_id, tuned=None):
             image_url = client.abs_url(program_detail["image_url"])
             list_item.setArt({"landscape": image_url})
         xbmcplugin.setResolvedUrl(handle, True, list_item)
+        if on_resolved:
+            on_resolved()
+        ownership = StreamOwnership()
+        ownership.add(stream_url)
+        heartbeat_failures = 0
 
         monitor = xbmc.Monitor()
         player = xbmc.Player()
@@ -684,6 +770,8 @@ def play_live_channel(client, handle, channel_id, tuned=None):
             5, int(session.get("heartbeat_interval_seconds") or 15)
         )
         while not monitor.abortRequested():
+            if ownership.taken_over(player):
+                break
             if player.isPlaying():
                 started = True
                 now = time.time()
@@ -695,16 +783,28 @@ def play_live_channel(client, handle, channel_id, tuned=None):
                         )
                     except Exception:
                         pass
-                    current = _body(client.tv_heartbeat(session_id, paused))
-                    if current.get("state") == "ended":
-                        reason = current.get("end_reason") or "interrupted"
-                        log("Silo live TV session ended: %s" % reason, xbmc.LOGWARNING)
-                        player.stop()
-                        break
-                    heartbeat_interval = max(
-                        5, int(current.get("heartbeat_interval_seconds") or heartbeat_interval)
-                    )
-                    next_heartbeat = now + heartbeat_interval
+                    try:
+                        current = _body(client.tv_heartbeat(session_id, paused))
+                    except SiloError as exc:
+                        heartbeat_failures += 1
+                        gone = getattr(exc, "status", None) in (404, 410)
+                        if gone or heartbeat_failures >= 4:
+                            log("Silo live TV heartbeat failed: %s" % exc, xbmc.LOGWARNING)
+                            player.stop()
+                            raise
+                        log("Silo live TV heartbeat failed; retrying: %s" % exc, xbmc.LOGDEBUG)
+                        next_heartbeat = now + 3
+                    else:
+                        heartbeat_failures = 0
+                        if current.get("state") == "ended":
+                            reason = current.get("end_reason") or "interrupted"
+                            log("Silo live TV session ended: %s" % reason, xbmc.LOGWARNING)
+                            player.stop()
+                            break
+                        heartbeat_interval = max(
+                            5, int(current.get("heartbeat_interval_seconds") or heartbeat_interval)
+                        )
+                        next_heartbeat = now + heartbeat_interval
             elif started:
                 break
             elif time.time() >= startup_deadline:

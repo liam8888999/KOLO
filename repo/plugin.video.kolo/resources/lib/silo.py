@@ -3291,24 +3291,6 @@ class SiloClient:
             "client_capabilities": body.get("client_capabilities") or {},
             "client_playback_context": body.get("client_playback_context") or {},
         }
-    # Find playback fields mentioned by Silo's validation error.
-    @staticmethod
-    def _invalid_fields(err):
-        errors = err.problem.get("errors") or []
-        text = " ".join(
-            "%s %s" % (
-                e.get("location", ""),
-                e.get("detail", ""),
-            )
-            for e in errors
-        ).lower()
-
-        return [
-            field
-            for field in _VOCAB
-            if field.lower() in text
-        ]
-
     # Ask Silo for a playable stream URL using the supplied server-authoritative start position.
     def start_playback(
         self, file_id, start_position=0.0, quality_preference="auto",
