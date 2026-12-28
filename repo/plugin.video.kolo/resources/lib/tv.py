@@ -534,6 +534,10 @@ def _add_channel(client, handle, base_url, channel, favorites=False, next_slot=N
     tag.setResumePoint(0.0, 1.0)
     # Likewise, a supplied play count wins over Kodi's stored watched state.
     tag.setPlaycount(0)
+    # Kodi remembers the codec, resolution and runtime of whatever last played
+    # from this URL, and loads them unless the item brings its own. An empty
+    # video stream shows none of them.
+    tag.addVideoStream(xbmc.VideoStreamDetail())
     _add_channel_context_menu(client, item, base_url, channel)
     xbmcplugin.addDirectoryItem(
         handle,
