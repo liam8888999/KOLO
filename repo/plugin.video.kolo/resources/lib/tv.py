@@ -102,11 +102,33 @@ def _save_bookmarks(client, bookmarks):
     os.replace(temporary, path)
 
 
-def _all_channels(client):
+def _upload_local_favourites(client):
+    """Move favourites saved by older versions to the server, once.
+
+    Each entry is dropped locally after the server has it, so removing it on
+    another device later is not undone here.
+    """
+    pending = _load_bookmarks(client)
+    if not pending:
+        return
+    remaining = dict(pending)
+    for channel_id in pending:
+        try:
+            client.tv_set_favorite(channel_id, True)
+        except SiloError as exc:
+            if getattr(exc, "status", None) != 404:
+                log("Unable to upload a TV favourite: %s" % exc, xbmc.LOGWARNING)
+                continue
+        remaining.pop(channel_id)
+    if remaining != pending:
+        _save_bookmarks(client, remaining)
+
+
+def _all_channels(client, favorites_only=False):
     """Return every channel, following the server's pagination."""
     channels, cursor, seen = [], None, set()
     while True:
-        data = _body(client.tv_channels(cursor=cursor))
+        data = _body(client.tv_channels(cursor=cursor, favorites_only=favorites_only))
         channels.extend(data.get("items") or [])
         page = data.get("page") or {}
         cursor = page.get("next_cursor") if page.get("has_more") else None
@@ -115,12 +137,14 @@ def _all_channels(client):
         seen.add(cursor)
 
 
-def _on_now_by_channel(client):
+def _on_now_by_channel(client, favorites_only=False):
     """Current and next programme for each channel; empty if unavailable."""
     entries, cursor, seen = {}, None, set()
     try:
         while True:
             params = {"limit": 50, "upcoming": 1}
+            if favorites_only:
+                params["favorites_only"] = "true"
             if cursor:
                 params["cursor"] = cursor
             data = _body(client._json("GET", "/api/v2/tv/on-now", params=params) or {})
@@ -156,13 +180,13 @@ def _add_channel_context_menu(client, item, base_url, channel):
     channel_id = str(channel.get("id") or "")
     if not channel_id:
         return
-    is_bookmarked = channel_id in _load_bookmarks(client)
+    is_favourite = bool(channel.get("favorite"))
     commands = [
         (
-            "Remove from TV Favourites" if is_bookmarked else "Add to TV Favourites",
+            "Remove from TV Favourites" if is_favourite else "Add to TV Favourites",
             "RunPlugin(%s)" % _url(
                 base_url, action="tv_bookmark", channel_id=channel_id,
-                value="0" if is_bookmarked else "1"
+                value="0" if is_favourite else "1"
             ),
         ),
         (
@@ -198,47 +222,38 @@ def _add_channel_context_menu(client, item, base_url, channel):
 
 
 def bookmark_channel(client, channel_id, enabled):
+    """Add or remove a channel in the profile's favourites on the server."""
     channel_id = str(channel_id or "").strip()
     if not channel_id:
         raise SiloError("No TV channel was selected.")
-    bookmarks = _load_bookmarks(client)
-    if enabled:
-        channel = next(
-            (entry for entry in _all_channels(client)
-             if str(entry.get("id") or "") == channel_id),
-            None,
-        )
-        if not channel:
-            raise SiloError("The selected channel could not be found.")
-        bookmarks[channel_id] = {
-            "id": channel_id,
-            "name": str(channel.get("name") or "Live TV"),
-            "number": channel.get("number"),
-            "logo_url": channel.get("logo_url") or channel.get("logo"),
-        }
-        message = "Added to TV Favourites"
-    else:
-        bookmarks.pop(channel_id, None)
-        message = "Removed from TV Favourites"
-    _save_bookmarks(client, bookmarks)
-    xbmcgui.Dialog().notification("Kolo", message)
+    # Upload first, so an old local entry cannot re-add what is removed here.
+    _upload_local_favourites(client)
+    client.tv_set_favorite(channel_id, enabled)
+    xbmcgui.Dialog().notification(
+        "Kolo",
+        "Added to TV Favourites" if enabled else "Removed from TV Favourites",
+    )
 
 
 def list_bookmarks(client, handle, base_url):
-    bookmarks = _load_bookmarks(client)
-    if not bookmarks:
+    """List the profile's favourite channels as the server holds them."""
+    _upload_local_favourites(client)
+    channels = _all_channels(client, favorites_only=True)
+    if not channels:
         xbmcgui.Dialog().notification("Kolo", "You have no favourite TV channels.")
-        xbmcplugin.endOfDirectory(handle)
-        return
-    channels = {
-        str(entry.get("id")): entry
-        for entry in _all_channels(client)
-        if entry.get("id") is not None
-    }
-    for channel_id, saved in bookmarks.items():
-        _add_channel(client, handle, base_url, channels.get(str(channel_id), dict(saved)))
+    guide = _on_now_by_channel(client, favorites_only=True) if channels else {}
+    for channel in channels:
+        _add_guide_channel(client, handle, base_url, channel, guide)
     xbmcplugin.setContent(handle, "files")
-    xbmcplugin.endOfDirectory(handle)
+    # Never cache: favourites can change on another device.
+    xbmcplugin.endOfDirectory(handle, cacheToDisc=False)
+
+
+def _add_guide_channel(client, handle, base_url, channel, guide):
+    entry = guide.get(str(channel.get("id"))) or {}
+    if not channel.get("now") and entry.get("now"):
+        channel = dict(channel, now=entry["now"])
+    _add_channel(client, handle, base_url, channel, next_slot=entry.get("next"))
 
 
 def show_channel_information(client, channel_id):
@@ -357,6 +372,7 @@ def list_live_tv(client, handle, base_url):
     xbmcplugin.addDirectoryItem(
         handle, _url(base_url, action="tv_bookmarks"), bookmarks_item, True
     )
+    _upload_local_favourites(client)
     list_channels(client, handle, base_url)
 
 
@@ -532,13 +548,9 @@ def list_channels(client, handle, base_url, favorites=False, group=None, cursor=
         cursor=cursor, favorites_only=favorites, group=group
     ))
     items = data.get("items") or []
-    guide = _on_now_by_channel(client) if items else {}
+    guide = _on_now_by_channel(client, favorites) if items else {}
     for channel in items:
-        entry = guide.get(str(channel.get("id"))) or {}
-        if not channel.get("now") and entry.get("now"):
-            channel = dict(channel, now=entry["now"])
-        _add_channel(client, handle, base_url, channel, favorites,
-                     next_slot=entry.get("next"))
+        _add_guide_channel(client, handle, base_url, channel, guide)
     page = data.get("page") or {}
     next_cursor = page.get("next_cursor") if page.get("has_more") else None
     if next_cursor:
@@ -552,7 +564,7 @@ def list_channels(client, handle, base_url, favorites=False, group=None, cursor=
         )
     xbmcplugin.setContent(handle, "files")
     xbmcplugin.addSortMethod(handle, xbmcplugin.SORT_METHOD_UNSORTED)
-    xbmcplugin.endOfDirectory(handle)
+    xbmcplugin.endOfDirectory(handle, cacheToDisc=False)
 
 
 def list_groups(client, handle, base_url):

@@ -2452,6 +2452,14 @@ class SiloClient:
             params["group"] = group
         return self._json("GET", "/api/v2/tv/channels", params=params) or {}
 
+    def tv_set_favorite(self, channel_id, enabled):
+        """Add or remove a channel in the active profile's TV favourites."""
+        self._send(
+            "PUT" if enabled else "DELETE",
+            "/api/v2/tv/favorites/%s" % quote(str(channel_id), safe=""),
+            log_not_found=False,
+        )
+
     def tv_tune(self, channel_id):
         return self._json(
             "POST",
