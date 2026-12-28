@@ -6618,22 +6618,6 @@ def list_root(client, page=None):
             xbmcplugin.endOfDirectory(HANDLE)
             return
 
-    # Show Live TV only when Silo says this profile is allowed to use it.
-    try:
-        tv_caps = client.tv_capabilities()
-        if (
-            tv_caps.get("state") == "available"
-            and tv_caps.get("allowed")
-            and set(tv_caps.get("supported_modes") or []) & {"scheduled", "live"}
-        ):
-            live_tv_item = xbmcgui.ListItem(label="Live TV")
-            live_tv_item.setArt({"icon": "DefaultTVShows.png"})
-            xbmcplugin.addDirectoryItem(
-                HANDLE, build_url(action="live_tv"), live_tv_item, True
-            )
-    except SiloError as tv_exc:
-        log("Live TV capability check unavailable: %s" % tv_exc, xbmc.LOGDEBUG)
-
     search_item = xbmcgui.ListItem(label="Search")
     xbmcplugin.addDirectoryItem(
         HANDLE,
@@ -6653,7 +6637,23 @@ def list_root(client, page=None):
         True,
     )
 
-    # Keep personal lists and collections immediately below Libraries.
+    # Show Live TV only when Silo says this profile is allowed to use it.
+    try:
+        tv_caps = client.tv_capabilities()
+        if (
+            tv_caps.get("state") == "available"
+            and tv_caps.get("allowed")
+            and set(tv_caps.get("supported_modes") or []) & {"scheduled", "live"}
+        ):
+            live_tv_item = xbmcgui.ListItem(label="Live TV")
+            live_tv_item.setArt({"icon": "DefaultTVShows.png"})
+            xbmcplugin.addDirectoryItem(
+                HANDLE, build_url(action="live_tv"), live_tv_item, True
+            )
+    except SiloError as tv_exc:
+        log("Live TV capability check unavailable: %s" % tv_exc, xbmc.LOGDEBUG)
+
+    # Keep personal lists and collections below Libraries and Live TV.
     add_your_stuff_folder()
 
     # Keep Discover separate from Home: it is the server's profile-level

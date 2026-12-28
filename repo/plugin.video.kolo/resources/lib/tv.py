@@ -183,7 +183,7 @@ def _add_channel_context_menu(client, item, base_url, channel):
     is_favourite = bool(channel.get("favorite"))
     commands = [
         (
-            "Remove from TV Favourites" if is_favourite else "Add to TV Favourites",
+            "Remove from Favourite Channels" if is_favourite else "Add to Favourite Channels",
             "RunPlugin(%s)" % _url(
                 base_url, action="tv_bookmark", channel_id=channel_id,
                 value="0" if is_favourite else "1"
@@ -231,7 +231,7 @@ def bookmark_channel(client, channel_id, enabled):
     client.tv_set_favorite(channel_id, enabled)
     xbmcgui.Dialog().notification(
         "Kolo",
-        "Added to TV Favourites" if enabled else "Removed from TV Favourites",
+        "Added to Favourite Channels" if enabled else "Removed from Favourite Channels",
     )
 
 
@@ -367,7 +367,7 @@ def list_live_tv(client, handle, base_url):
         xbmcplugin.endOfDirectory(handle, succeeded=False)
         return
 
-    bookmarks_item = xbmcgui.ListItem(label="TV Favourites")
+    bookmarks_item = xbmcgui.ListItem(label="Favourite Channels")
     bookmarks_item.setArt({"icon": "DefaultFavourites.png"})
     xbmcplugin.addDirectoryItem(
         handle, _url(base_url, action="tv_bookmarks"), bookmarks_item, True
