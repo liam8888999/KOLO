@@ -9810,6 +9810,10 @@ def play_scheduled_tv_channel(client, tuned, channel_id, on_resolved=None):
         playback_player.playback_stopped_event.clear()
         playback_player.playback_error_event.clear()
 
+        resolved_item.setProperty(
+            playback_player.tv_ownership.PROPERTY, playback_player.tv_ownership.token
+        )
+
         if first_item:
             playback_player.tv_ownership.add(info["url"])
             xbmcplugin.setResolvedUrl(HANDLE, True, resolved_item)

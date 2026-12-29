@@ -30,7 +30,10 @@ def _url(base_url, **params):
 class StreamOwnership(object):
     """Remember which stream URLs belong to one TV invocation."""
 
+    PROPERTY = "Kolo.TV.Owner"
+
     def __init__(self):
+        self.token = uuid.uuid4().hex
         self._urls = set()
         self._seen = False
 
@@ -43,6 +46,13 @@ class StreamOwnership(object):
         if key:
             self._urls.add(key)
 
+    def _is_tagged(self, player):
+        # Kodi may report a different URL from the one it was given.
+        try:
+            return player.getPlayingItem().getProperty(self.PROPERTY) == self.token
+        except Exception:
+            return False
+
     def taken_over(self, player):
         """True once our stream has played and Kodi is now playing another."""
         try:
@@ -53,7 +63,8 @@ class StreamOwnership(object):
             return False
         if not current:
             return False
-        if current in self._urls:
+        if current in self._urls or self._is_tagged(player):
+            self._urls.add(current)
             self._seen = True
             return False
         # Until Kodi has reported one of our URLs, assume it is still ours.
@@ -105,8 +116,10 @@ def _save_bookmarks(client, bookmarks):
 def _upload_local_favourites(client):
     """Move favourites saved by older versions to the server, once.
 
-    Each entry is dropped locally after the server has it, so removing it on
-    another device later is not undone here.
+    Each entry is dropped locally only after the server has accepted it, so
+    removing it on another device later is not undone here. Failures are kept,
+    including 404: the channel may only be hidden or switched off for now, or
+    the server may not support TV favourites yet.
     """
     pending = _load_bookmarks(client)
     if not pending:
@@ -116,9 +129,8 @@ def _upload_local_favourites(client):
         try:
             client.tv_set_favorite(channel_id, True)
         except SiloError as exc:
-            if getattr(exc, "status", None) != 404:
-                log("Unable to upload a TV favourite: %s" % exc, xbmc.LOGWARNING)
-                continue
+            log("Unable to upload a TV favourite: %s" % exc, xbmc.LOGWARNING)
+            continue
         remaining.pop(channel_id)
     if remaining != pending:
         _save_bookmarks(client, remaining)
@@ -229,6 +241,11 @@ def bookmark_channel(client, channel_id, enabled):
     # Upload first, so an old local entry cannot re-add what is removed here.
     _upload_local_favourites(client)
     client.tv_set_favorite(channel_id, enabled)
+    if not enabled:
+        # A copy still waiting to upload must not bring it back.
+        pending = _load_bookmarks(client)
+        if pending.pop(channel_id, None) is not None:
+            _save_bookmarks(client, pending)
     xbmcgui.Dialog().notification(
         "Kolo",
         "Added to Favourite Channels" if enabled else "Removed from Favourite Channels",
@@ -800,11 +817,12 @@ def play_live_channel(client, handle, channel_id, tuned=None, on_resolved=None):
         if program_detail.get("image_url"):
             image_url = client.abs_url(program_detail["image_url"])
             list_item.setArt({"landscape": image_url})
+        ownership = StreamOwnership()
+        ownership.add(stream_url)
+        list_item.setProperty(ownership.PROPERTY, ownership.token)
         xbmcplugin.setResolvedUrl(handle, True, list_item)
         if on_resolved:
             on_resolved()
-        ownership = StreamOwnership()
-        ownership.add(stream_url)
         heartbeat_failures = 0
 
         monitor = xbmc.Monitor()
